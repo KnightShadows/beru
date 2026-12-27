@@ -66,3 +66,46 @@ fn test_beru_self_update_override_source() {
     let content = std::fs::read(&dummy_current).unwrap();
     assert_eq!(content, b"dummy binary content");
 }
+
+#[cfg(windows)]
+#[test]
+fn test_beru_self_update_override_zip_source() {
+    let p = project("self-update-override-zip").build();
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let payload_dir = temp_dir.path().join("payload");
+    std::fs::create_dir_all(&payload_dir).unwrap();
+    let dummy_exe = payload_dir.join("beru.exe");
+    std::fs::write(&dummy_exe, b"zipped binary content").unwrap();
+
+    let zip_path = temp_dir.path().join("update.zip");
+    let escape_ps = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}')",
+        escape_ps(&payload_dir),
+        escape_ps(&zip_path)
+    );
+    let status = std::process::Command::new("powershell")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-Command", &script])
+        .status()
+        .expect("failed to create test zip");
+    assert!(status.success(), "failed to create test zip archive");
+
+    let test_run_dir = temp_dir.path().join("bin");
+    std::fs::create_dir_all(&test_run_dir).unwrap();
+    let dummy_current = test_run_dir.join("beru.exe");
+    std::fs::write(&dummy_current, b"old version content").unwrap();
+
+    p.beru("self-update")
+        .env("BERU_SELF_UPDATE_URL", zip_path.to_str().unwrap())
+        .env("BERU_SELF_UPDATE_TARGET", dummy_current.to_str().unwrap())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "successfully self-updated from override source",
+        ));
+
+    let content = std::fs::read(&dummy_current).unwrap();
+    assert_eq!(content, b"zipped binary content");
+}

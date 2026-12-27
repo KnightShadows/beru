@@ -158,7 +158,7 @@ pub fn exec(args: SelfUpdateArgs) -> Result<()> {
     })?;
 
     println!(
-        "{} Downloading {} from {}...",
+        "{} {} from {}...",
         style("Downloading").green().bold(),
         asset.name,
         asset.browser_download_url
@@ -310,18 +310,33 @@ fn extract_binary_from_bytes(bytes: &[u8], asset_name: &str, dest_dir: &Path) ->
 
         #[cfg(windows)]
         {
-            let extract_script = format!(
-                "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                zip_path.display(),
-                dest_dir.display()
-            );
-            let status = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &extract_script])
+            // Prefer built-in bsdtar (Windows 10/11): fast and avoids PowerShell 5.1/7 PSModulePath conflicts.
+            let tar_ok = std::process::Command::new("tar")
+                .args(["-xf"])
+                .arg(&zip_path)
+                .arg("-C")
+                .arg(dest_dir)
                 .status()
-                .context("failed to invoke PowerShell Expand-Archive")?;
+                .is_ok_and(|s| s.success());
 
-            if !status.success() {
-                bail!("Failed to extract zip archive via PowerShell");
+            if !tar_ok {
+                let escape_ps = |p: &Path| p.display().to_string().replace('\'', "''");
+                // Call .NET ZipFile directly with the 2-arg overload so it works across both
+                // Windows PowerShell 5.1 and PowerShell 7 without loading Microsoft.PowerShell.Archive.
+                let extract_script = format!(
+                    "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('{}', '{}')",
+                    escape_ps(&zip_path),
+                    escape_ps(dest_dir)
+                );
+                let status = std::process::Command::new("powershell")
+                    .env_remove("PSModulePath")
+                    .args(["-NoProfile", "-Command", &extract_script])
+                    .status()
+                    .context("failed to invoke PowerShell zip extraction")?;
+
+                if !status.success() {
+                    bail!("Failed to extract zip archive");
+                }
             }
 
             let candidate = dest_dir.join(binary_name);

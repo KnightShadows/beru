@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.6] - 2026-12-27
+
+### 🐛 Bug Fixes
+* **Windows `beru self-update` Zip Extraction**: Replaced PowerShell `Expand-Archive` (which broke when `pwsh` passed its `PSModulePath` to Windows PowerShell 5.1) with built-in `tar -xf` and a safe `powershell -NoProfile` (`PSModulePath` cleared) `[System.IO.Compression.ZipFile]::ExtractToDirectory` 2-arg fallback with single-quote path escaping.
+* **Duplicate Log Output**: Removed the duplicate `Downloading` word in `beru self-update` output.
+* **Regression Test**: Added Windows `.zip` override test (`test_beru_self_update_override_zip_source`).
+
 ## [0.6.5] - 2026-12-27
 
 ### 🐛 Bug Fixes & Maintenance
