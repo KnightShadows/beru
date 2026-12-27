@@ -163,3 +163,32 @@ exclude = [
 * `beru build`: Builds all workspace members in order.
 * `beru build --package <NAME>` (or `-p <NAME>`): Builds only the specified workspace member.
 * `beru clean`: Recursively removes build directories and generated CMake files across all workspace members.
+
+---
+
+## 6. The `[safety]` Section
+
+Beru includes a built-in, three-layer memory safety guard that runs automatically on `beru check`, `beru build`, `beru run`, and [`beru audit`](Reference-CLI-audit.md):
+
+1. **Static C++ memory analyzer** — fast zero-dependency checks (`E0101`–`E0109`, `W0101`–`W0106`) with Rust-style diagnostics.
+2. **Compiler memory-safety warnings** — cross-platform warning flags injected into `beru-toolchain.cmake`.
+3. **Runtime sanitizers** — optional AddressSanitizer/UBSan integration with compiler link probing, isolated `build-sanitize/` directories, and readable crash/leak summaries.
+
+```toml
+[safety]
+enabled = true
+strict = false
+sanitize = false
+sanitizers = ["address", "undefined"]
+compiler-warnings = true
+ignore = ["W0101"]
+```
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `enabled` | Boolean | `true` | Enable built-in static memory safety analysis and safety warning flags automatically. |
+| `strict` | Boolean | `false` | Fail `check`, `build`, `run`, and `audit` when any finding is reported. |
+| `sanitize` | Boolean | `false` | Enable runtime memory sanitizers (`address`, `undefined` by default) in an isolated `build-sanitize/` directory. |
+| `sanitizers` | Array of Strings | `[]` | Custom sanitizer list when `sanitize = true` (defaults to `["address", "undefined"]`). |
+| `compiler-warnings` | Boolean | `true` | Inject cross-platform memory-safety compiler warnings (`-Wreturn-local-addr`, `-Wuninitialized`, `-Warray-bounds`, `-Wnull-dereference`, MSVC `/w14172`, `/w14700`, `/w14703`). |
+| `ignore` | Array of Strings | `[]` | Rule codes or names to suppress (e.g., `["W0101", "raw-new", "W0106"]`). |

@@ -34,6 +34,62 @@ pub struct BeruManifest {
     /// `[workspace]` — monorepo workspace configuration.
     #[serde(default)]
     pub workspace: Option<WorkspaceConfig>,
+
+    /// `[safety]` — built-in memory safety analysis, compiler warnings, and sanitizers.
+    #[serde(default)]
+    pub safety: SafetyConfig,
+}
+
+/// `[safety]` table in a `Beru.toml` manifest.
+///
+/// Configures Beru's built-in Rust-style memory safety guard: static C++ source
+/// analysis, compiler memory-safety warnings, and optional runtime sanitizers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SafetyConfig {
+    /// Whether built-in memory safety checks run automatically on `check`, `build`, and `run`.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Fail the build when the static memory analyzer detects any issue (like Rust's borrow errors).
+    #[serde(default)]
+    pub strict: bool,
+
+    /// Enable runtime memory sanitizers (`address`, `undefined`) during compilation.
+    #[serde(default)]
+    pub sanitize: bool,
+
+    /// Override the list of sanitizers enabled when `sanitize = true` (defaults to `["address", "undefined"]`).
+    #[serde(default)]
+    pub sanitizers: Vec<String>,
+
+    /// Inject cross-platform compiler memory-safety warning flags into `beru-toolchain.cmake`.
+    #[serde(
+        default = "default_true",
+        rename = "compiler-warnings",
+        alias = "compiler_warnings"
+    )]
+    pub compiler_warnings: bool,
+
+    /// Rule codes or names to suppress (e.g. `["W0101", "raw-new"]`).
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strict: false,
+            sanitize: false,
+            sanitizers: Vec::new(),
+            compiler_warnings: true,
+            ignore: Vec::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// `[workspace]` table in a `Beru.toml` manifest.
@@ -446,5 +502,40 @@ version = "0.1.0"
             Some("myengine".to_string())
         );
         assert_eq!(suggest_package_name("my-engine"), None);
+    }
+
+    #[test]
+    fn test_parse_safety_config_defaults_and_overrides() {
+        let minimal = r#"
+[package]
+name = "safe-app"
+version = "0.1.0"
+"#;
+        let m = BeruManifest::parse_toml(minimal).unwrap();
+        assert!(m.safety.enabled);
+        assert!(!m.safety.strict);
+        assert!(!m.safety.sanitize);
+        assert!(m.safety.compiler_warnings);
+        assert!(m.safety.ignore.is_empty());
+
+        let configured = r#"
+[package]
+name = "safe-app"
+version = "0.1.0"
+
+[safety]
+enabled = true
+strict = true
+sanitize = true
+sanitizers = ["address", "undefined"]
+compiler-warnings = false
+ignore = ["W0101", "raw-new"]
+"#;
+        let m2 = BeruManifest::parse_toml(configured).unwrap();
+        assert!(m2.safety.strict);
+        assert!(m2.safety.sanitize);
+        assert_eq!(m2.safety.sanitizers, vec!["address", "undefined"]);
+        assert!(!m2.safety.compiler_warnings);
+        assert_eq!(m2.safety.ignore, vec!["W0101", "raw-new"]);
     }
 }

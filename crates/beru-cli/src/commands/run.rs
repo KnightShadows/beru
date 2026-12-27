@@ -12,6 +12,18 @@ pub struct RunArgs {
     #[arg(long, default_value = "debug")]
     pub profile: String,
 
+    /// Fail before running if the built-in memory safety analyzer finds any issue
+    #[arg(long = "deny-unsafe")]
+    pub deny_unsafe: bool,
+
+    /// Skip the built-in static memory safety analyzer for this invocation
+    #[arg(long = "no-safety")]
+    pub no_safety: bool,
+
+    /// Enable runtime memory sanitizers (AddressSanitizer + UBSan)
+    #[arg(long)]
+    pub sanitize: bool,
+
     /// Arguments to pass to the executable
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
@@ -45,6 +57,30 @@ pub fn exec(args: RunArgs) -> Result<()> {
                     Err(_) => beru_manifest::default_adhoc_manifest(),
                 },
             };
+
+            if !args.no_safety && effective_manifest.safety.enabled {
+                let options = beru_build::SafetyOptions {
+                    ignore: &effective_manifest.safety.ignore,
+                };
+                let diags = beru_build::analyze_cpp_source(&script_path, &source, &options);
+                if !diags.is_empty() {
+                    let report = beru_build::SafetyReport {
+                        files_scanned: 1,
+                        diagnostics: diags,
+                    };
+                    eprint!(
+                        "{}",
+                        beru_build::format_safety_report(&report, &project_dir)
+                    );
+                    if effective_manifest.safety.strict || args.deny_unsafe {
+                        bail!(
+                            "memory safety check failed: {} error(s), {} warning(s)",
+                            report.error_count(),
+                            report.warning_count()
+                        );
+                    }
+                }
+            }
 
             let binary =
                 beru_build::build_adhoc(&script_path, &effective_manifest, &args.profile, &cache)?;
@@ -89,10 +125,16 @@ pub fn exec(args: RunArgs) -> Result<()> {
         profile: args.profile.clone(),
         target: target.clone(),
         package: None,
+        deny_unsafe: args.deny_unsafe,
+        no_safety: args.no_safety,
+        sanitize: args.sanitize,
     };
     super::build::exec(build_args)?;
 
-    let build_dir = project_dir.join("build");
+    let sanitizers_active =
+        super::build::sanitizers_are_active(&manifest, &args.profile, args.sanitize);
+    let build_dir =
+        super::build::project_build_dir(&project_dir, &manifest, &args.profile, args.sanitize);
 
     let exe_path = find_executable(&build_dir, &actual_target_name)?;
 
@@ -102,10 +144,27 @@ pub fn exec(args: RunArgs) -> Result<()> {
         actual_target_name,
     );
 
-    let status = Command::new(&exe_path)
-        .args(&run_args)
-        .status()
-        .with_context(|| format!("failed to run {}", exe_path.display()))?;
+    let mut cmd = Command::new(&exe_path);
+    cmd.args(&run_args);
+
+    let status = if sanitizers_active {
+        let output = cmd
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .with_context(|| format!("failed to run {}", exe_path.display()))?;
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        if !stderr_str.is_empty() {
+            eprint!("{stderr_str}");
+            if let Some(explanation) = beru_build::explain_sanitizer_output(&stderr_str) {
+                eprint!("\n{explanation}");
+            }
+        }
+        output.status
+    } else {
+        cmd.status()
+            .with_context(|| format!("failed to run {}", exe_path.display()))?
+    };
 
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));

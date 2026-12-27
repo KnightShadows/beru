@@ -45,6 +45,8 @@ pub struct ToolchainConfig<'a> {
     pub flags: &'a [String],
     /// System dependencies to link.
     pub system_deps: &'a [SystemCMakeDependency],
+    /// Emit cross-platform compiler memory-safety warning flags.
+    pub memory_safety_warnings: bool,
 }
 
 /// Generate a `beru-toolchain.cmake` file that wires Beru-managed
@@ -129,6 +131,23 @@ pub fn generate_toolchain_cmake_with_config(
             }
             _ => {}
         }
+    }
+
+    if config.memory_safety_warnings {
+        content.push_str("# Memory safety warning flags (configured by Beru [safety])\n");
+        content.push_str(
+            "add_compile_options(\
+            \"$<$<CXX_COMPILER_ID:MSVC>:/w14172>\" \
+            \"$<$<CXX_COMPILER_ID:MSVC>:/w14700>\" \
+            \"$<$<CXX_COMPILER_ID:MSVC>:/w14703>\" \
+            \"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wreturn-local-addr>\" \
+            \"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wuninitialized>\" \
+            \"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Warray-bounds>\" \
+            \"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wnull-dereference>\" \
+            \"$<$<CXX_COMPILER_ID:GNU>:-Wfree-nonheap-object>\" \
+            \"$<$<CXX_COMPILER_ID:Clang>:-Wdangling>\"\
+            )\n\n",
+        );
     }
 
     if let Some(opt) = config.optimization {
@@ -927,6 +946,7 @@ mod tests {
             sanitizers: &sanitizers,
             flags: &flags,
             system_deps: &sys_deps,
+            memory_safety_warnings: true,
         };
 
         generate_toolchain_cmake_with_config(&path, "c++20", "release", &[], &[], &config).unwrap();
@@ -938,6 +958,8 @@ mod tests {
                 && content.contains("-Wpedantic")
         );
         assert!(content.contains("/W4"));
+        assert!(content.contains("-Wreturn-local-addr"));
+        assert!(content.contains("/w14172"));
         assert!(content.contains("CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE"));
         assert!(content.contains("-fsanitize=address,undefined"));
         assert!(content.contains("-fno-omit-frame-pointer"));

@@ -65,6 +65,9 @@ pub fn exec_install(args: InstallArgs) -> Result<()> {
         profile: "release".to_string(),
         target: None,
         package: None,
+        deny_unsafe: false,
+        no_safety: false,
+        sanitize: false,
     });
     let _ = std::env::set_current_dir(old_dir);
     build_res?;

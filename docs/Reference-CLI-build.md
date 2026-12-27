@@ -61,6 +61,15 @@ beru build --profile release
 
 *Note: Attributes like static vs. shared libraries, sanitizers, and optimization levels are defined inside the `Beru.toml` profile, ensuring the project builds identically across developer machines rather than relying on disparate CLI flags.*
 
+### `--deny-unsafe`
+Fail the build if Beru's built-in static memory safety analyzer reports any finding (equivalent to `[safety] strict = true`).
+
+### `--no-safety`
+Skip the built-in static memory safety analyzer and memory-safety compiler warning flags for this invocation.
+
+### `--sanitize`
+Enable runtime memory sanitizers (`address`, `undefined` by default) in an isolated `build-sanitize/` directory after probing compiler sanitizer support.
+
 ---
 
 ## 4. Examples

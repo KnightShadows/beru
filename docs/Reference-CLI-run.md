@@ -38,6 +38,15 @@ Selects the build profile to use. This operates identically to `beru build --pro
 beru run --profile release
 ```
 
+### `--deny-unsafe`
+Fail before running if Beru's built-in static memory safety analyzer reports any finding (also applies to ad-hoc `beru run script.cpp`).
+
+### `--no-safety`
+Skip the built-in static memory safety analyzer and memory-safety compiler warning flags for this invocation.
+
+### `--sanitize`
+Enable runtime memory sanitizers (`address`, `undefined` by default) in an isolated `build-sanitize/` directory, and print a Rust-style summary if ASan, LSan, or UBSan reports a failure on stderr.
+
 ### `[ARGS]...` (Trailing Arguments)
 Any positional arguments appended to the command will be passed transparently to your spawned executable.
 

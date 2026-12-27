@@ -38,6 +38,15 @@ Selects the build profile to use.
 beru check --profile release
 ```
 
+### `--deny-unsafe`
+Fail the check if Beru's built-in static memory safety analyzer reports any finding (equivalent to `[safety] strict = true`).
+
+### `--no-safety`
+Skip the built-in static memory safety analyzer and memory-safety compiler warning flags for this invocation.
+
+### `--sanitize`
+Enable runtime memory sanitizers (`address`, `undefined` by default) in an isolated `build-sanitize/` directory after probing compiler sanitizer support.
+
 ---
 
 ## 4. Examples

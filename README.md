@@ -36,6 +36,7 @@ For decades, C++ developers have struggled through sprawling `CMakeLists.txt` sc
 * **Deterministic Builds**: Every resolution is locked to exact versions and commit SHAs in `Beru.lock` for reproducible builds across machines and CI.
 * **Cryptographic ABI Isolation**: Dependencies are built once and cached globally under `~/.beru/cache/builds/<abi-hash>/`. Keys are computed from an exhaustive `AbiProfile` (compiler, version, stdlib, architecture, OS, build type, C++ standard, and features), preventing ABI poisoning.
 * **Zero-Friction Toolchain Setup**: `beru setup` inspects your host machine for `git`, `cmake`, C++ compilers (`clang++`, `g++`, MSVC `cl.exe`), and `ninja`, offering automatic remediation and PATH configuration.
+* **Built-in Memory Safety Guard**: Runs automatically on `check`, `build`, and `run` with Rust-style diagnostics (`E0101`–`E0109`, `W0101`–`W0106`), compiler warning flags, optional ASan/UBSan probing, auto-fix (`beru audit --fix`), and optional `clang-tidy` AST analysis (`beru audit --ast`).
 * **Seamless IDE Integration**: Generates standard `beru-toolchain.cmake` and `CMakePresets.json`, giving CLion, VS Code, and Visual Studio instant autocompletion and debugging.
 
 ---
@@ -202,6 +203,21 @@ beru install --path ./tools/asset-baker
 beru uninstall asset-baker
 ```
 
+### 7. Built-in Memory Safety Guard (`beru audit`)
+Beru ships a zero-dependency C++ memory safety analyzer that runs automatically on `beru check`, `beru build`, and `beru run` (including ad-hoc scripts), emitting Rust-style diagnostics:
+```text
+error[E0104]: cannot return reference to local variable `local`
+  --> src/main.cpp:3:12
+   |
+ 3 |     return &local;
+   |            ^^^^^^
+   = note: `local` is destroyed when the current function returns
+   = help: return by value, return a smart pointer (`std::unique_ptr`), or pass an output parameter
+```
+* Detects `double-free` (`E0101`), `use-after-free` (`E0102`), `alloc-mismatch` (`E0103`), `dangling-return` (`E0104`), `dangling-view` (`E0105`), `use-after-move` (`E0106`), `dangling-alias` (`E0107`), `delete-managed-ptr` (`E0108`), `invalidated-ref` (`E0109`), and warnings (`W0101`–`W0106`, including potential leaks and uninitialized raw pointers).
+* Configure persistently in `Beru.toml` via `[safety]` (`enabled`, `strict`, `sanitize`, `compiler-warnings`, `ignore`).
+* Run `beru audit --strict`, `--json`, `--explain E0109`, `--fix` (initializes raw pointers to `nullptr`), or `--ast` (optional `clang-tidy` integration).
+
 ---
 
 ## 🧰 Command Cheatsheet
@@ -220,6 +236,7 @@ beru uninstall asset-baker
 | | `beru search <query>` | Search packages across the registry index and recipes |
 | **Build & Run** | `beru build` | Compile the project and all dependencies |
 | | `beru check` | Rapid syntax-only compilation check bypassing the linker |
+| | `beru audit` | Audit C++ code for memory safety issues (`--strict`, `--json`, `--explain`, `--fix`, `--ast`) |
 | | `beru fmt` | Format C++ files in place or check with `clang-format` |
 | | `beru run [script]` | Build and execute the target or ad-hoc script |
 | | `beru test` | Build and execute tests in parallel with CTest |
@@ -245,6 +262,7 @@ beru uninstall asset-baker
 | **Single-File Ad-Hoc Scripts**| ❌ | ❌ | ❌ | **✅ Yes (`beru run`)** |
 | **Cryptographic ABI Isolation**| ❌ | ⚠️ Manual Profiles | ⚠️ Triplet Matching | **✅ Automated `AbiProfile`** |
 | **Offline-First Execution** | ❌ | ⚠️ Complex Cache | ⚠️ Cache Directory | **✅ Native `--offline`** |
+| **Built-in Memory Safety** | ❌ | ❌ | ❌ | **✅ Static + Warnings + ASan** |
 | **Zero-Config Setup Assistant**| ❌ | ❌ | ❌ | **✅ `beru setup`** |
 | **In-Place Self Updates** | ❌ | ⚠️ via pip | ⚠️ via git pull | **✅ `beru self-update`** |
 
@@ -258,6 +276,7 @@ Comprehensive documentation is available in the **[docs/](docs/Home.md)** direct
 * [**IDE Integration Guide**](docs/Guide-IDE-Integration.md) — Configuring CLion, VS Code, and Visual Studio.
 * [**Manifest Reference (`Beru.toml`)**](docs/Reference-Manifest-BeruToml.md) — Full specification for project manifests.
 * [**CLI Reference**](docs/Reference-CLI.md) — Detailed reference documentation for every subcommand.
+* [**Memory Safety & Audit Reference**](docs/Reference-CLI-audit.md) — Rules (`E0101`–`E0109`, `W0101`–`W0106`), autofix, sanitizers, and `clang-tidy` AST mode.
 * [**Toolchain Setup Reference**](docs/Reference-CLI-setup.md) — Prerequisite detection and automation.
 * [**Self-Update Reference**](docs/Reference-CLI-self-update.md) — In-place binary update specification.
 * [**Recipe Authoring Guide**](docs/Guide-Writing-A-Recipe.md) — Packaging third-party C++ libraries.

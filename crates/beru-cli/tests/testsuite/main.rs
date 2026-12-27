@@ -13,6 +13,7 @@ mod recipe;
 mod remove;
 mod resolve;
 mod run;
+mod safety;
 mod search;
 mod self_update;
 mod setup;

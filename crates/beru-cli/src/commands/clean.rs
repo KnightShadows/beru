@@ -36,6 +36,7 @@ pub fn exec(_args: CleanArgs) -> Result<()> {
 
 fn clean_dir(dir: &std::path::Path) -> Result<bool> {
     let build_dir = dir.join("build");
+    let sanitize_build_dir = dir.join("build-sanitize");
     let toolchain_file = dir.join("beru-toolchain.cmake");
     let override_file = dir.join("beru-override.cmake");
     let compile_commands = dir.join("compile_commands.json");
@@ -45,6 +46,16 @@ fn clean_dir(dir: &std::path::Path) -> Result<bool> {
     if build_dir.exists() {
         fs::remove_dir_all(&build_dir).context("failed to remove build directory")?;
         info!("Removed build directory at {}", build_dir.display());
+        cleaned_something = true;
+    }
+
+    if sanitize_build_dir.exists() {
+        fs::remove_dir_all(&sanitize_build_dir)
+            .context("failed to remove build-sanitize directory")?;
+        info!(
+            "Removed build-sanitize directory at {}",
+            sanitize_build_dir.display()
+        );
         cleaned_something = true;
     }
 

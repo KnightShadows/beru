@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::Subcommand;
 
 pub mod add;
+pub mod audit;
 pub mod build;
 pub mod cache;
 pub mod check;
@@ -97,6 +98,9 @@ pub enum Command {
 
     /// Vendor dependencies locally into the project for offline and air-gapped builds
     Vendor(vendor::VendorArgs),
+
+    /// Audit C++ source files for memory safety issues with Rust-style diagnostics
+    Audit(audit::AuditArgs),
 }
 
 /// Dispatch a command.
@@ -125,5 +129,6 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::SelfUpdate(args) => self_update::exec(args),
         Command::Setup(args) => setup::exec(args),
         Command::Vendor(args) => vendor::exec(args),
+        Command::Audit(args) => audit::exec(args),
     }
 }

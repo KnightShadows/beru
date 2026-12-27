@@ -31,6 +31,9 @@ pub fn exec(args: TestArgs) -> Result<()> {
         profile: args.profile.clone(),
         target: None,
         package: args.package.clone(),
+        deny_unsafe: false,
+        no_safety: false,
+        sanitize: false,
     })?;
 
     let manifest = beru_manifest::BeruManifest::from_dir(&project_dir)?;

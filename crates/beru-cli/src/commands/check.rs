@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use clap::Args;
 use console::style;
 
-use crate::commands::build::{prepare_project_toolchain, resolve_target};
+use crate::commands::build::{
+    prepare_project_toolchain, project_build_dir, resolve_target, run_memory_safety_check,
+};
 use beru_build::build_project;
 use beru_core::cache::BeruCache;
 use beru_manifest::BeruManifest;
@@ -16,6 +18,18 @@ pub struct CheckArgs {
 
     /// Optional target filename (e.g., day1.cpp)
     pub target: Option<String>,
+
+    /// Fail the check if the built-in memory safety analyzer finds any issue
+    #[arg(long = "deny-unsafe")]
+    pub deny_unsafe: bool,
+
+    /// Skip the built-in static memory safety analyzer for this invocation
+    #[arg(long = "no-safety")]
+    pub no_safety: bool,
+
+    /// Enable runtime memory sanitizers (AddressSanitizer + UBSan)
+    #[arg(long)]
+    pub sanitize: bool,
 }
 
 pub fn exec(args: CheckArgs) -> Result<()> {
@@ -63,10 +77,19 @@ pub fn exec(args: CheckArgs) -> Result<()> {
     let cache = BeruCache::default_location()?;
     cache.ensure_dirs()?;
 
-    let toolchain_path =
-        prepare_project_toolchain(&project_dir, &manifest, &cache, &args.profile, false)?;
+    run_memory_safety_check(&project_dir, &manifest, args.deny_unsafe, args.no_safety)?;
 
-    let build_dir = project_dir.join("build");
+    let toolchain_path = prepare_project_toolchain(
+        &project_dir,
+        &manifest,
+        &cache,
+        &args.profile,
+        false,
+        args.sanitize,
+        args.no_safety,
+    )?;
+
+    let build_dir = project_build_dir(&project_dir, &manifest, &args.profile, args.sanitize);
 
     let override_path = project_dir.join("beru-override.cmake");
     beru_core::fs::write_str_if_changed(

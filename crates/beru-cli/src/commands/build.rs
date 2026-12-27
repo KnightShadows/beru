@@ -24,6 +24,18 @@ pub struct BuildArgs {
     /// Specific package to build in a workspace
     #[arg(short, long)]
     pub package: Option<String>,
+
+    /// Fail the build if the built-in memory safety analyzer finds any issue
+    #[arg(long = "deny-unsafe")]
+    pub deny_unsafe: bool,
+
+    /// Skip the built-in static memory safety analyzer for this invocation
+    #[arg(long = "no-safety")]
+    pub no_safety: bool,
+
+    /// Enable runtime memory sanitizers (AddressSanitizer + UBSan)
+    #[arg(long)]
+    pub sanitize: bool,
 }
 
 pub fn exec(args: BuildArgs) -> Result<()> {
@@ -135,10 +147,19 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         manifest.package.cxx_std,
     );
 
-    let toolchain_path =
-        prepare_project_toolchain(project_dir, &manifest, cache, &args.profile, true)?;
+    run_memory_safety_check(project_dir, &manifest, args.deny_unsafe, args.no_safety)?;
 
-    let build_dir = project_dir.join("build");
+    let toolchain_path = prepare_project_toolchain(
+        project_dir,
+        &manifest,
+        cache,
+        &args.profile,
+        true,
+        args.sanitize,
+        args.no_safety,
+    )?;
+
+    let build_dir = project_build_dir(project_dir, &manifest, &args.profile, args.sanitize);
     println!("{} project...", style("Compiling").green().bold(),);
     build_project(
         project_dir,
@@ -158,6 +179,71 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
     Ok(())
 }
 
+/// Return whether sanitizers are active for the given manifest/profile/CLI override.
+pub(crate) fn sanitizers_are_active(
+    manifest: &BeruManifest,
+    profile: &str,
+    sanitize_override: bool,
+) -> bool {
+    sanitize_override
+        || manifest.safety.sanitize
+        || manifest
+            .profile
+            .get(profile)
+            .is_some_and(|p| !p.sanitizers.is_empty())
+}
+
+/// Return `build-sanitize` when sanitizers are active so normal `build/` caches
+/// are never clobbered or forced to reconfigure, otherwise `build`.
+pub(crate) fn project_build_dir(
+    project_dir: &Path,
+    manifest: &BeruManifest,
+    profile: &str,
+    sanitize_override: bool,
+) -> std::path::PathBuf {
+    if sanitizers_are_active(manifest, profile, sanitize_override) {
+        project_dir.join("build-sanitize")
+    } else {
+        project_dir.join("build")
+    }
+}
+
+/// Run Beru's built-in static C++ memory safety analyzer when enabled.
+///
+/// Prints Rust-style diagnostics to stderr and fails the command if
+/// `manifest.safety.strict` or `deny_unsafe` is set and findings are present.
+pub(crate) fn run_memory_safety_check(
+    project_dir: &Path,
+    manifest: &BeruManifest,
+    deny_unsafe: bool,
+    no_safety: bool,
+) -> Result<()> {
+    if no_safety || !manifest.safety.enabled {
+        return Ok(());
+    }
+
+    let options = beru_build::SafetyOptions {
+        ignore: &manifest.safety.ignore,
+    };
+    let report = beru_build::analyze_project_memory_safety(project_dir, &options)?;
+    if !report.has_findings() {
+        return Ok(());
+    }
+
+    let formatted = beru_build::format_safety_report(&report, project_dir);
+    eprint!("{formatted}");
+
+    if manifest.safety.strict || deny_unsafe {
+        bail!(
+            "memory safety check failed: {} error(s), {} warning(s)",
+            report.error_count(),
+            report.warning_count()
+        );
+    }
+
+    Ok(())
+}
+
 /// Resolve lockfile (updating if missing or stale), prepare cached dependencies,
 /// and synthesize `beru-toolchain.cmake` in `project_dir`.
 pub(crate) fn prepare_project_toolchain(
@@ -166,6 +252,8 @@ pub(crate) fn prepare_project_toolchain(
     cache: &BeruCache,
     profile: &str,
     print_deps_banner: bool,
+    sanitize_override: bool,
+    no_safety: bool,
 ) -> Result<std::path::PathBuf> {
     let abi_profile = toolchain::build_abi_profile(
         &manifest.package.cxx_std,
@@ -216,7 +304,17 @@ pub(crate) fn prepare_project_toolchain(
     let opt_str = profile_cfg.and_then(|p| p.optimization.as_ref().map(|o| o.to_string()));
     let warnings = profile_cfg.and_then(|p| p.warnings.as_deref());
     let lto = profile_cfg.map(|p| p.lto).unwrap_or(false);
-    let sanitizers = profile_cfg.map(|p| p.sanitizers.as_slice()).unwrap_or(&[]);
+    let profile_sanitizers = profile_cfg.map(|p| p.sanitizers.as_slice()).unwrap_or(&[]);
+    let sanitizers = beru_build::effective_sanitizers(
+        profile_sanitizers,
+        sanitize_override || manifest.safety.sanitize,
+        &manifest.safety.sanitizers,
+    );
+    if !sanitizers.is_empty()
+        && let Err(msg) = beru_build::probe_sanitizer_support(&sanitizers)
+    {
+        bail!("{msg}");
+    }
     let flags = profile_cfg.map(|p| p.flags.as_slice()).unwrap_or(&[]);
 
     let sys_deps: Vec<beru_build::SystemCMakeDependency> = manifest
@@ -234,9 +332,12 @@ pub(crate) fn prepare_project_toolchain(
         optimization: opt_str.as_deref(),
         warnings,
         lto,
-        sanitizers,
+        sanitizers: &sanitizers,
         flags,
         system_deps: &sys_deps,
+        memory_safety_warnings: manifest.safety.enabled
+            && manifest.safety.compiler_warnings
+            && !no_safety,
     };
 
     let toolchain_path = project_dir.join("beru-toolchain.cmake");

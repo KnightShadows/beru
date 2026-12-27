@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.3] - 2026-12-27
+
+### 🛡️ Built-in Memory Safety Guard
+* **Static C++ Memory & Borrow Analyzer**: Zero-dependency analyzer running automatically on `beru check`, `beru build`, and `beru run` (including ad-hoc scripts) with Rust-style diagnostics (`error[E010x]`, `warning[W010x]`, source spans, `= note:`, `= help:`).
+  * **Errors**: `E0101` (`double-free`), `E0102` (`use-after-free`), `E0103` (`alloc-mismatch`), `E0104` (`dangling-return`), `E0105` (`dangling-view`), `E0106` (`use-after-move`), `E0107` (`dangling-alias`), `E0108` (`delete-managed-ptr`), `E0109` (`invalidated-ref`).
+  * **Warnings**: `W0101` (`raw-new`), `W0102` (`raw-delete`), `W0103` (`c-alloc`), `W0104` (`unsafe-c-func`), `W0105` (`uninitialized-pointer`), `W0106` (`potential-leak`).
+  * Supports branch-scoped `alloc`/`free` tracking (`} else {`), raw string literals (`R"(...)"`), member access filtering, UTF-8 preservation, and inline suppressions (`// beru-allow: <code>`, `// beru-allow-unsafe`).
+* **`beru audit` Command**: Added dedicated audit command supporting `--strict` (`--deny-unsafe`), `--json`, `--explain <CODE>`, `--fix` (auto-initializes uninitialized raw pointers to `nullptr`), and optional `--ast` (`clang-tidy` integration when installed).
+* **Compiler Safety Warnings**: Injects cross-platform memory-safety warning flags into `beru-toolchain.cmake` (`-Wreturn-local-addr`, `-Wuninitialized`, `-Warray-bounds`, `-Wnull-dereference`, `-Wfree-nonheap-object` on GNU, `-Wdangling` on Clang, `/w14172`, `/w14700`, `/w14703` on MSVC).
+* **Smarter Sanitizer Integration**: Added cached compiler sanitizer link probing (`probe_sanitizer_support`) with actionable platform hints, isolated `build-sanitize/` directories (cleaned by `beru clean`), and Rust-style ASan/LSan/UBSan runtime crash summaries in `beru run`.
+* **`[safety]` Manifest Configuration & CLI Flags**: Added `[safety]` (`enabled`, `strict`, `sanitize`, `sanitizers`, `compiler-warnings`, `ignore`) in `Beru.toml` plus `--deny-unsafe`, `--no-safety`, and `--sanitize` flags on `build`, `check`, and `run`.
+* **Documentation**: Added [docs/Reference-CLI-audit.md](docs/Reference-CLI-audit.md) and updated `README.md`, `docs/SUMMARY.md`, `docs/Reference-CLI.md`, `docs/Reference-Manifest-BeruToml.md`, and CLI command references.
+
 ## [0.6.2] - 2026-11-10
 
 ### ⚡ Performance & Internal Architecture
