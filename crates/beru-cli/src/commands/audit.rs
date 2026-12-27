@@ -11,17 +11,25 @@ pub struct AuditArgs {
     #[arg(long, alias = "deny-unsafe")]
     pub strict: bool,
 
-    /// Print findings as JSON for CI or editor integration
+    /// Print findings as JSON for CI or editor integration (shorthand for `--format json`)
     #[arg(long)]
     pub json: bool,
 
-    /// Explain a specific memory safety rule code (e.g. E0102, E0106, E0109, W0106)
+    /// Output format for audit diagnostics
+    #[arg(long, value_parser = ["text", "json", "sarif"], default_value = "text")]
+    pub format: String,
+
+    /// Explain a specific memory safety rule code (e.g. E0102, E0106, E0109, W0107)
     #[arg(long)]
     pub explain: Option<String>,
 
     /// Automatically apply safe memory fixes (e.g. initialize raw pointers to `nullptr`)
     #[arg(long)]
     pub fix: bool,
+
+    /// Preview safe fixes without modifying any files (use with `--fix`)
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
 
     /// Run optional AST-level analysis via `clang-tidy` when installed
     #[arg(long)]
@@ -39,7 +47,7 @@ pub fn exec(args: AuditArgs) -> Result<()> {
                 return Ok(());
             }
             None => {
-                bail!("unknown memory safety rule code '{code}'. Try E0101..E0109 or W0101..W0106.")
+                bail!("unknown memory safety rule code '{code}'. Try E0101..E0109 or W0101..W0107.")
             }
         }
     }
@@ -72,14 +80,21 @@ pub fn exec(args: AuditArgs) -> Result<()> {
             let opts = beru_build::SafetyOptions {
                 ignore: &member_ignore,
             };
-            let rep = beru_build::apply_safe_fixes(dir, &opts)?;
+            let rep = beru_build::apply_safe_fixes_with_options(dir, &opts, args.dry_run)?;
             total_files += rep.files_modified;
             total_fixes += rep.fixes_applied;
         }
-        println!(
-            "{} Applied {total_fixes} safe fix(es) across {total_files} file(s).",
-            style("Fixed:").green().bold()
-        );
+        if args.dry_run {
+            println!(
+                "{} Would apply {total_fixes} safe fix(es) across {total_files} file(s).",
+                style("Dry-run:").cyan().bold()
+            );
+        } else {
+            println!(
+                "{} Applied {total_fixes} safe fix(es) across {total_files} file(s).",
+                style("Fixed:").green().bold()
+            );
+        }
     }
 
     let mut combined = beru_build::SafetyReport::default();
@@ -95,10 +110,15 @@ pub fn exec(args: AuditArgs) -> Result<()> {
         combined.diagnostics.append(&mut rep.diagnostics);
     }
 
+    let effective_format = if args.json {
+        "json"
+    } else {
+        args.format.as_str()
+    };
     output_audit_report(
         &combined,
         &project_dir,
-        args.json,
+        effective_format,
         args.strict || manifest.safety.strict,
     )?;
 
@@ -114,22 +134,29 @@ pub fn exec(args: AuditArgs) -> Result<()> {
 fn output_audit_report(
     report: &beru_build::SafetyReport,
     project_dir: &Path,
-    as_json: bool,
+    format: &str,
     strict: bool,
 ) -> Result<()> {
-    if as_json {
-        print!(
+    match format {
+        "json" => print!(
             "{}",
             beru_build::format_safety_report_json(report, project_dir)
-        );
-    } else if !report.has_findings() {
-        println!(
-            "{} No memory safety issues found across {} file(s).",
-            style("Clean:").green().bold(),
-            report.files_scanned
-        );
-    } else {
-        eprint!("{}", beru_build::format_safety_report(report, project_dir));
+        ),
+        "sarif" => print!(
+            "{}",
+            beru_build::format_safety_report_sarif(report, project_dir)
+        ),
+        _ => {
+            if !report.has_findings() {
+                println!(
+                    "{} No memory safety issues found across {} file(s).",
+                    style("Clean:").green().bold(),
+                    report.files_scanned
+                );
+            } else {
+                eprint!("{}", beru_build::format_safety_report(report, project_dir));
+            }
+        }
     }
 
     if strict && report.has_findings() {

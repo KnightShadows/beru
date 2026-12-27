@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.4] - 2026-12-27
+
+### 🚀 Performance, Cargo/Rust Parity & Tooling
+* **No-Op Build Fingerprinting**: Added `.beru-fingerprint` tracking (`compute_project_fingerprint`) over `profile`, `target`, `Beru.toml`, `Beru.lock`, `CMakeLists.txt`, `beru-toolchain.cmake`, and `src/` + `include/` metadata. Unchanged rebuilds print `(fresh)` and skip spawning CMake entirely.
+* **Ninja Auto-Selection**: Automatically passes `-G Ninja` on fresh configures when `ninja` is available (and skips auto-selection on Windows MSVC without `VSINSTALLDIR` to avoid missing `vcvars64` environments).
+* **Topological Parallel Dependency Builds with Job Budget**: Builds independent dependency DAG layers concurrently via `std::thread::scope` with a capped per-package job budget (`max(1, total_jobs / layer_len)`) to prevent CPU/RAM oversubscription.
+* **`rustc`-Style Secondary Labeled Spans**: Renders inline secondary spans (`----- freed here`, `allocated here`, `value moved here`, `owner freed here`, `container mutated here`, `previously freed here`) in `format_safety_report`.
+* **New Safety Rule `W0107` (`thread-ref-capture`)**: Flags `std::thread([&...` capturing local stack references across threads.
+* **SARIF 2.1.0 & Fix Preview**: Added `beru audit --format sarif|json|text` (keeping `--json` shorthand) and `beru audit --fix --dry-run`.
+* **`beru new --strict-safety`**: Scaffolds projects with `[safety] strict = true` enabled by default.
+* **`beru doctor`**: Unified healthcheck for `git`, `cmake`, `ctest`, C++ compiler, `ninja`, `clang-format`, `clang-tidy`, sanitizer link support, `BERU_HOME`, and local index package count.
+* **`beru metadata --format-version 1`**: Outputs canonical JSON metadata for the project or workspace (inspired by `cargo metadata`).
+* **Documentation**: Added [docs/Reference-CLI-doctor.md](docs/Reference-CLI-doctor.md) and updated `README.md`, `docs/SUMMARY.md`, `docs/Reference-CLI.md`, `docs/Reference-CLI-audit.md`, and `docs/Reference-CLI-new.md`.
+
 ## [0.6.3] - 2026-12-27
 
 ### 🛡️ Built-in Memory Safety Guard

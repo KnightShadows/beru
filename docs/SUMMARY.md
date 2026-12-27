@@ -37,6 +37,7 @@
   * [`beru search`](Reference-CLI-search.md)
   * [`beru self-update`](Reference-CLI-self-update.md)
   * [`beru setup`](Reference-CLI-setup.md)
+  * [`beru doctor`](Reference-CLI-doctor.md)
   * [`beru vendor`](Reference-CLI-vendor.md)
 
 ### 🧠 Explanation

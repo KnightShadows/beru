@@ -891,6 +891,31 @@ pub fn analyze_cpp_source(
             }
         }
 
+        // 11b. Detect `std::thread([&...` capturing local stack references across threads (W0107).
+        if let Some(col) = find_thread_ref_capture(&sanitized)
+            && !is_suppressed("W0107", "thread-ref-capture")
+        {
+            diagnostics.push(SafetyDiagnostic {
+                code: "W0107",
+                rule: "thread-ref-capture",
+                severity: SafetySeverity::Warning,
+                message: "thread lambda captures local variables by reference (`[&]`)".to_string(),
+                file: file.to_path_buf(),
+                line: line_no,
+                column: col,
+                line_text: raw_line.to_string(),
+                span_len: 3,
+                note: Some(
+                    "if the thread outlives the current scope or detaches, captured references dangle and cause data races"
+                        .to_string(),
+                ),
+                help: Some(
+                    "prefer capturing by value (`[=]`), moving owned values, or joining before scope exit"
+                        .to_string(),
+                ),
+            });
+        }
+
         // Track mutations that can invalidate iterators/pointers/references into containers.
         if let Some((container, mutation)) = find_container_mutation(&sanitized) {
             let mut newly_invalidated = Vec::new();
@@ -1349,9 +1374,11 @@ fn find_uninitialized_pointer(trimmed: &str, sanitized: &str) -> Option<(usize, 
     Some((col, after_star.to_string()))
 }
 
-/// Format a [`SafetyReport`] into Rust-compiler-style diagnostics.
+/// Format a [`SafetyReport`] into Rust-compiler-style diagnostics with
+/// inline secondary labeled spans when a diagnostic references an earlier line.
 pub fn format_safety_report(report: &SafetyReport, project_dir: &Path) -> String {
-    let mut out = String::with_capacity(report.diagnostics.len() * 256);
+    let mut out = String::with_capacity(report.diagnostics.len() * 300);
+    let mut file_lines_cache: HashMap<&Path, Option<String>> = HashMap::new();
 
     for d in &report.diagnostics {
         let (label, code_styled) = match d.severity {
@@ -1371,8 +1398,28 @@ pub fn format_safety_report(report: &SafetyReport, project_dir: &Path) -> String
             .to_string_lossy()
             .replace('\\', "/");
 
-        let line_num_str = d.line.to_string();
-        let gutter_pad = " ".repeat(line_num_str.len());
+        let secondary = d
+            .note
+            .as_deref()
+            .and_then(parse_note_line_number)
+            .filter(|&ln| ln != d.line && ln > 0)
+            .and_then(|ln| {
+                let text = file_lines_cache
+                    .entry(d.file.as_path())
+                    .or_insert_with(|| std::fs::read_to_string(&d.file).ok())
+                    .as_deref()?
+                    .lines()
+                    .nth(ln - 1)?
+                    .to_string();
+                Some((ln, text, secondary_label_for_code(d.code)))
+            });
+
+        let max_line = secondary
+            .as_ref()
+            .map(|(ln, _, _)| (*ln).max(d.line))
+            .unwrap_or(d.line);
+        let gutter_width = max_line.to_string().len();
+        let gutter_pad = " ".repeat(gutter_width);
         let caret_pad = " ".repeat(d.column.saturating_sub(1));
         let carets = "^".repeat(d.span_len.max(1));
         let carets_styled = match d.severity {
@@ -1386,8 +1433,38 @@ pub fn format_safety_report(report: &SafetyReport, project_dir: &Path) -> String
             d.line, d.column
         ));
         out.push_str(&format!(" {gutter_pad} |\n"));
-        out.push_str(&format!(" {line_num_str} | {}\n", d.line_text));
+
+        if let Some((sec_line, ref sec_text, sec_label)) = secondary
+            && sec_line < d.line
+        {
+            let indent = sec_text.len() - sec_text.trim_start().len();
+            let under_len = sec_text.trim().len().max(1);
+            let under = style("-".repeat(under_len)).blue().bold();
+            let lbl = style(sec_label).blue().bold();
+            out.push_str(&format!(" {sec_line:>gutter_width$} | {sec_text}\n"));
+            out.push_str(&format!(
+                " {gutter_pad} | {}{under} {lbl}\n",
+                " ".repeat(indent)
+            ));
+        }
+
+        out.push_str(&format!(" {:>gutter_width$} | {}\n", d.line, d.line_text));
         out.push_str(&format!(" {gutter_pad} | {caret_pad}{carets_styled}\n"));
+
+        if let Some((sec_line, ref sec_text, sec_label)) = secondary
+            && sec_line > d.line
+        {
+            let indent = sec_text.len() - sec_text.trim_start().len();
+            let under_len = sec_text.trim().len().max(1);
+            let under = style("-".repeat(under_len)).blue().bold();
+            let lbl = style(sec_label).blue().bold();
+            out.push_str(&format!(" {sec_line:>gutter_width$} | {sec_text}\n"));
+            out.push_str(&format!(
+                " {gutter_pad} | {}{under} {lbl}\n",
+                " ".repeat(indent)
+            ));
+        }
+
         if let Some(ref note) = d.note {
             out.push_str(&format!(" {gutter_pad} = note: {note}\n"));
         }
@@ -1407,6 +1484,25 @@ pub fn format_safety_report(report: &SafetyReport, project_dir: &Path) -> String
     }
 
     out
+}
+
+fn parse_note_line_number(note: &str) -> Option<usize> {
+    let pos = note.find("on line ")?;
+    let rest = &note[pos + "on line ".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn secondary_label_for_code(code: &str) -> &'static str {
+    match code {
+        "E0101" => "previously freed here",
+        "E0102" => "freed here",
+        "E0103" => "allocated here",
+        "E0106" => "value moved here",
+        "E0107" => "owner freed here",
+        "E0109" => "container mutated here",
+        _ => "related here",
+    }
 }
 
 /// Merge profile sanitizers with `[safety]` sanitizer settings (and CLI override).
@@ -1648,6 +1744,11 @@ pub fn explain_safety_code(code: &str) -> Option<&'static str> {
             "W0106 (potential-leak): A heap allocation in this function has no matching `delete`/`free()`, `return`, or smart-pointer transfer before exit.\n\n\
              Safe:\n  auto p = std::make_unique<int>(42);\n",
         ),
+        "W0107" | "THREAD-REF-CAPTURE" => Some(
+            "W0107 (thread-ref-capture): Spawning a `std::thread` with a `[&]` reference capture risks dangling references and data races if the thread outlives local variables.\n\n\
+             Unsafe:\n  std::thread t([&] { work(x); }); // W0107\n\n\
+             Safe:\n  std::thread t([x] { work(x); });\n",
+        ),
         _ => None,
     }
 }
@@ -1690,6 +1791,53 @@ pub fn format_safety_report_json(report: &SafetyReport, project_dir: &Path) -> S
     }
     out.push_str("]\n}\n");
     out
+}
+
+/// Format a [`SafetyReport`] as a SARIF 2.1.0 JSON document for GitHub Actions
+/// and IDE code-scanning integrations.
+pub fn format_safety_report_sarif(report: &SafetyReport, project_dir: &Path) -> String {
+    let mut out = String::with_capacity(report.diagnostics.len() * 260 + 256);
+    out.push_str("{\n  \"version\": \"2.1.0\",\n  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n  \"runs\": [\n    {\n      \"tool\": {\n        \"driver\": {\n          \"name\": \"beru-safety\"\n        }\n      },\n      \"results\": [");
+    for (idx, d) in report.diagnostics.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let rel = d
+            .file
+            .strip_prefix(project_dir)
+            .unwrap_or(&d.file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let level = match d.severity {
+            SafetySeverity::Error => "error",
+            SafetySeverity::Warning => "warning",
+        };
+        out.push_str(&format!(
+            "\n        {{\"ruleId\":\"{}\",\"level\":\"{}\",\"message\":{{\"text\":\"{}\"}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":\"{}\"}},\"region\":{{\"startLine\":{},\"startColumn\":{}}}}}}}]}}",
+            json_escape(d.code),
+            level,
+            json_escape(&d.message),
+            json_escape(&rel),
+            d.line,
+            d.column,
+        ));
+    }
+    if !report.diagnostics.is_empty() {
+        out.push_str("\n      ");
+    }
+    out.push_str("]\n    }\n  ]\n}\n");
+    out
+}
+
+fn find_thread_ref_capture(line: &str) -> Option<usize> {
+    let pos = find_word(line, "thread")?;
+    let before = line[..pos].trim_end();
+    if !before.ends_with("std::") && !before.ends_with("::") {
+        return None;
+    }
+    let after = line[pos + "thread".len()..].trim_start();
+    let cap_pos = after.find("[&")?;
+    Some(pos + "thread".len() + (line[pos + "thread".len()..].len() - after.len()) + cap_pos + 1)
 }
 
 fn json_escape(s: &str) -> String {
@@ -1802,6 +1950,15 @@ pub struct FixReport {
 /// Currently rewrites unambiguous uninitialized raw pointer declarations (`W0105`):
 /// `int* p;` -> `int* p = nullptr;`, preserving indentation, inline comments, and line endings.
 pub fn apply_safe_fixes(project_dir: &Path, options: &SafetyOptions<'_>) -> Result<FixReport> {
+    apply_safe_fixes_with_options(project_dir, options, false)
+}
+
+/// Apply or preview (`dry_run = true`) behavior-preserving memory safety fixes.
+pub fn apply_safe_fixes_with_options(
+    project_dir: &Path,
+    options: &SafetyOptions<'_>,
+    dry_run: bool,
+) -> Result<FixReport> {
     if options.is_ignored("W0105", "uninitialized-pointer") {
         return Ok(FixReport::default());
     }
@@ -1823,7 +1980,7 @@ pub fn apply_safe_fixes(project_dir: &Path, options: &SafetyOptions<'_>) -> Resu
             continue;
         };
         let (updated, count) = fix_cpp_source(&content);
-        if count > 0 && beru_core::fs::write_str_if_changed(&file, &updated)? {
+        if count > 0 && (dry_run || beru_core::fs::write_str_if_changed(&file, &updated)?) {
             report.files_modified += 1;
             report.fixes_applied += count;
         }
@@ -2279,5 +2436,55 @@ void borrow_invalidation() {
         assert!(fixed.contains("    int* p = nullptr; // raw\n"));
         assert!(fixed.contains("    Foo *q = nullptr;\n"));
         assert!(fixed.contains("    int* ok = nullptr;\n"));
+    }
+
+    #[test]
+    fn test_thread_ref_capture_and_sarif_output() {
+        let src = r#"
+void spawn(int x) {
+    std::thread t([&] { work(x); });
+    t.join();
+}
+"#;
+        let diags =
+            analyze_cpp_source(Path::new("/proj/src/t.cpp"), src, &SafetyOptions::default());
+        assert!(
+            diags.iter().any(|d| d.code == "W0107"),
+            "expected W0107 thread-ref-capture: {diags:#?}"
+        );
+        assert!(
+            explain_safety_code("W0107")
+                .unwrap()
+                .contains("std::thread")
+        );
+
+        let report = SafetyReport {
+            files_scanned: 1,
+            diagnostics: diags,
+        };
+        let sarif = format_safety_report_sarif(&report, Path::new("/proj"));
+        assert!(sarif.contains("\"version\": \"2.1.0\""));
+        assert!(sarif.contains("\"ruleId\":\"W0107\""));
+        assert!(sarif.contains("\"uri\":\"src/t.cpp\""));
+    }
+
+    #[test]
+    fn test_secondary_span_rendered_for_uaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("src/main.cpp");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let src = "void f() {\n    int* p = new int(1);\n    delete p;\n    int x = *p;\n    (void)x;\n}\n";
+        std::fs::write(&file, src).unwrap();
+
+        let diags = analyze_cpp_source(&file, src, &SafetyOptions::default());
+        let report = SafetyReport {
+            files_scanned: 1,
+            diagnostics: diags,
+        };
+        let rendered = format_safety_report(&report, dir.path());
+        assert!(
+            rendered.contains("freed here"),
+            "expected secondary span label `freed here` in:\n{rendered}"
+        );
     }
 }

@@ -7,10 +7,12 @@ pub mod build;
 pub mod cache;
 pub mod check;
 pub mod clean;
+pub mod doctor;
 pub mod fmt;
 pub mod index;
 pub mod init;
 pub mod install;
+pub mod metadata;
 pub mod new;
 pub mod outdated;
 pub mod recipe;
@@ -101,6 +103,12 @@ pub enum Command {
 
     /// Audit C++ source files for memory safety issues with Rust-style diagnostics
     Audit(audit::AuditArgs),
+
+    /// Run a comprehensive toolchain, sanitizer, cache, and index healthcheck
+    Doctor(doctor::DoctorArgs),
+
+    /// Output machine-readable JSON metadata for the project or workspace
+    Metadata(metadata::MetadataArgs),
 }
 
 /// Dispatch a command.
@@ -130,5 +138,7 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::Setup(args) => setup::exec(args),
         Command::Vendor(args) => vendor::exec(args),
         Command::Audit(args) => audit::exec(args),
+        Command::Doctor(args) => doctor::exec(args),
+        Command::Metadata(args) => metadata::exec(args),
     }
 }

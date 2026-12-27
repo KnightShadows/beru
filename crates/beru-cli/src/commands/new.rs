@@ -16,6 +16,10 @@ pub struct NewArgs {
     /// C++ standard to use
     #[arg(long, default_value = "c++17")]
     pub cxx_std: String,
+
+    /// Enable strict Rust-like memory safety enforcement (`[safety] strict = true`)
+    #[arg(long = "strict-safety")]
+    pub strict_safety: bool,
 }
 
 pub fn exec(args: NewArgs) -> Result<()> {
@@ -60,7 +64,10 @@ pub fn exec(args: NewArgs) -> Result<()> {
             .context("failed to create include directory")?;
     }
 
-    let manifest = generate_manifest(&args.name, &args.r#type, &args.cxx_std);
+    let mut manifest = generate_manifest(&args.name, &args.r#type, &args.cxx_std);
+    if args.strict_safety {
+        manifest.push_str("\n[safety]\nstrict = true\n");
+    }
     std::fs::write(project_dir.join("Beru.toml"), manifest).context("failed to write Beru.toml")?;
 
     let cmake = generate_cmakelists(&args.name, &args.r#type);

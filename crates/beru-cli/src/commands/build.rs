@@ -160,6 +160,26 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
     )?;
 
     let build_dir = project_build_dir(project_dir, &manifest, &args.profile, args.sanitize);
+    let fingerprint_path = build_dir.join(".beru-fingerprint");
+    let fingerprint = beru_build::compute_project_fingerprint(
+        project_dir,
+        &toolchain_path,
+        &args.profile,
+        Some(resolved_target_name.as_str()),
+    );
+    let is_fresh = build_dir.join("CMakeCache.txt").exists()
+        && std::fs::read_to_string(&fingerprint_path)
+            .is_ok_and(|stored| stored.trim() == fingerprint);
+
+    if is_fresh {
+        println!(
+            "  {} {} built successfully (fresh)",
+            style("Finished").green().bold(),
+            resolved_target_name,
+        );
+        return Ok(());
+    }
+
     println!("{} project...", style("Compiling").green().bold(),);
     build_project(
         project_dir,
@@ -169,6 +189,7 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         Some(resolved_target_name.as_str()),
         &[],
     )?;
+    let _ = beru_core::fs::write_str_if_changed(&fingerprint_path, &fingerprint);
 
     println!(
         "  {} {} built successfully",

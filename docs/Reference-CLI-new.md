@@ -47,6 +47,9 @@ Specifies the C++ standard the project will enforce. Beru propagates this standa
 
 *Valid options:* `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, `c++26`.
 
+### `--strict-safety`
+Scaffolds the project with `[safety] strict = true` in `Beru.toml`, turning built-in memory safety findings into build errors out of the box.
+
 ---
 
 ## 4. Examples

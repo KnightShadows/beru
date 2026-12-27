@@ -48,6 +48,13 @@ pub fn cmake_configure(
     let mut cmd = Command::new(&cmake);
     cmd.arg("-S").arg(source_dir);
     cmd.arg("-B").arg(build_dir);
+
+    let caller_set_generator = extra_args.iter().any(|a| a == "-G" || a.starts_with("-G"))
+        || std::env::var_os("CMAKE_GENERATOR").is_some();
+    if pass_toolchain_flag && !caller_set_generator && should_auto_use_ninja() {
+        cmd.arg("-G").arg("Ninja");
+    }
+
     cmd.arg(format!(
         "-DCMAKE_INSTALL_PREFIX={}",
         install_prefix.display()
@@ -75,6 +82,16 @@ pub fn cmake_configure(
 ///
 /// Runs: `cmake --build <build_dir> --parallel [--config <build_type>]`
 pub fn cmake_build(build_dir: &Path, target: Option<&str>, build_type: Option<&str>) -> Result<()> {
+    cmake_build_with_jobs(build_dir, target, build_type, None)
+}
+
+/// Invoke CMake to build a configured project with an optional parallel job cap.
+pub fn cmake_build_with_jobs(
+    build_dir: &Path,
+    target: Option<&str>,
+    build_type: Option<&str>,
+    jobs_override: Option<usize>,
+) -> Result<()> {
     let cmake = cached_cmake_path()?;
 
     info!("building: cmake --build {}", build_dir.display());
@@ -82,7 +99,9 @@ pub fn cmake_build(build_dir: &Path, target: Option<&str>, build_type: Option<&s
     let mut cmd = Command::new(&cmake);
     cmd.arg("--build").arg(build_dir);
 
-    if let Ok(jobs) = std::env::var("BERU_JOBS") {
+    if let Some(j) = jobs_override {
+        cmd.arg("--parallel").arg(j.max(1).to_string());
+    } else if let Ok(jobs) = std::env::var("BERU_JOBS") {
         cmd.arg("--parallel").arg(jobs);
     } else {
         cmd.arg("--parallel");
@@ -123,6 +142,25 @@ pub fn build_dependency_cmake(
     cmake_args: &[String],
     toolchain_file: Option<&Path>,
     profile: &str,
+) -> Result<()> {
+    build_dependency_cmake_with_jobs(
+        source_dir,
+        install_prefix,
+        cmake_args,
+        toolchain_file,
+        profile,
+        None,
+    )
+}
+
+/// Full build pipeline for a dependency using CMake with an optional parallel job cap.
+pub fn build_dependency_cmake_with_jobs(
+    source_dir: &Path,
+    install_prefix: &Path,
+    cmake_args: &[String],
+    toolchain_file: Option<&Path>,
+    profile: &str,
+    jobs_override: Option<usize>,
 ) -> Result<()> {
     let build_dir = source_dir.join("_beru_build");
 
@@ -169,7 +207,7 @@ pub fn build_dependency_cmake(
         toolchain_file,
     )?;
 
-    cmake_build(&build_dir, None, Some(cmake_build_type))?;
+    cmake_build_with_jobs(&build_dir, None, Some(cmake_build_type), jobs_override)?;
     cmake_install(&build_dir, Some(cmake_build_type))?;
 
     Ok(())
@@ -211,6 +249,111 @@ pub fn build_project(
     }
 
     Ok(())
+}
+
+/// Compute a fast SHA-256 fingerprint of a project's build inputs (manifest,
+/// lockfile, CMakeLists, toolchain, profile, target, and `src/` + `include/` file metadata).
+///
+/// Used to skip spawning `cmake` entirely on unchanged no-op rebuilds (similar to
+/// Cargo's `.fingerprint` files).
+pub fn compute_project_fingerprint(
+    project_dir: &Path,
+    toolchain_file: &Path,
+    profile: &str,
+    target: Option<&str>,
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"profile:");
+    hasher.update(profile.as_bytes());
+    hasher.update(b"\ntarget:");
+    hasher.update(target.unwrap_or("").as_bytes());
+    hasher.update(b"\n");
+
+    for fixed in [
+        project_dir.join("Beru.toml"),
+        project_dir.join("Beru.lock"),
+        project_dir.join("CMakeLists.txt"),
+        toolchain_file.to_path_buf(),
+    ] {
+        hash_file_meta(&mut hasher, &fixed, project_dir);
+    }
+
+    let mut source_files = Vec::new();
+    for subdir in ["src", "include"] {
+        let dir = project_dir.join(subdir);
+        if dir.is_dir() {
+            collect_fingerprint_files(&dir, 0, 8, &mut source_files);
+        }
+    }
+    source_files.sort();
+    for path in source_files {
+        hash_file_meta(&mut hasher, &path, project_dir);
+    }
+
+    beru_core::fs::hex_encode(&hasher.finalize()[..16])
+}
+
+fn collect_fingerprint_files(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<std::path::PathBuf>,
+) {
+    if depth > max_depth {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_fingerprint_files(&path, depth + 1, max_depth, out);
+        } else if ft.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn hash_file_meta(hasher: &mut sha2::Sha256, path: &Path, base: &Path) {
+    use sha2::Digest;
+
+    let rel = path.strip_prefix(base).unwrap_or(path);
+    hasher.update(rel.to_string_lossy().as_bytes());
+    hasher.update(b":");
+    if let Ok(meta) = std::fs::metadata(path) {
+        hasher.update(meta.len().to_le_bytes());
+        if let Ok(mtime) = meta.modified()
+            && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+        {
+            hasher.update(dur.as_secs().to_le_bytes());
+            hasher.update(dur.subsec_nanos().to_le_bytes());
+        }
+    } else {
+        hasher.update(b"missing");
+    }
+    hasher.update(b"\n");
+}
+
+fn should_auto_use_ninja() -> bool {
+    if beru_core::fs::which_cached("ninja").is_err() {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    // On Windows, Ninja with MSVC requires a Developer Command Prompt (INCLUDE/LIB).
+    // Only auto-select Ninja when GCC/Clang is active or VSINSTALLDIR is already set.
+    if std::env::var_os("VSINSTALLDIR").is_some() {
+        return true;
+    }
+    beru_core::toolchain::detect_compiler()
+        .is_ok_and(|c| c.family != beru_core::toolchain::CompilerFamily::Msvc)
 }
 
 fn is_cmake_cache_valid(

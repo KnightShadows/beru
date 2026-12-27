@@ -15,9 +15,11 @@ beru audit [OPTIONS]
 | Flag | Description |
 | :--- | :--- |
 | `--strict`, `--deny-unsafe` | Exit with a non-zero status code if any memory safety finding is reported. |
-| `--json` | Emit structured JSON output for CI pipelines and editors. |
-| `--explain <CODE>` | Print a `rustc --explain`-style guide with unsafe vs. safe C++ examples for a rule (e.g. `E0106`, `E0109`, `W0106`). |
+| `--json` | Shorthand for `--format json`. |
+| `--format <FMT>` | Output format: `text` (default), `json`, or `sarif` (SARIF 2.1.0 for GitHub Actions). |
+| `--explain <CODE>` | Print a `rustc --explain`-style guide with unsafe vs. safe C++ examples for a rule (e.g. `E0106`, `E0109`, `W0107`). |
 | `--fix` | Automatically apply behavior-preserving fixes (`W0105`: initialize raw pointers to `nullptr`), preserving indentation, comments, and line endings. |
+| `--dry-run` | Preview fixes without modifying any files (use with `--fix`). |
 | `--ast` | Run optional AST-level checks via `clang-tidy` when installed on `PATH` and `compile_commands.json` exists. |
 
 ---
@@ -72,6 +74,7 @@ beru build && beru audit --ast
 | `W0104` | `unsafe-c-func` | Unbounded C string/input functions (`strcpy`, `strcat`, `sprintf`, `vsprintf`, `gets`). |
 | `W0105` | `uninitialized-pointer` | Raw pointer declared without initialization (auto-fixable via `--fix`). |
 | `W0106` | `potential-leak` | Local heap allocation with no matching `delete`/`free()`, `return`, `std::move`, or smart-pointer transfer before function exit. |
+| `W0107` | `thread-ref-capture` | Spawning `std::thread` with a `[&]` reference capture that risks dangling references or data races. |
 
 ---
 

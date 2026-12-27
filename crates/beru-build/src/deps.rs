@@ -167,37 +167,122 @@ pub fn prepare_locked_dependencies(
         }
     }
 
-    for (idx, p) in preps.iter().enumerate() {
-        if p.is_cached {
-            continue;
+    let mut remaining: Vec<usize> = preps
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.is_cached)
+        .map(|(idx, _)| idx)
+        .collect();
+    let mut built_names: std::collections::HashSet<&str> = preps
+        .iter()
+        .filter(|p| p.is_cached)
+        .map(|p| p.pkg.name.as_str())
+        .collect();
+
+    while !remaining.is_empty() {
+        // Partition unbuilt packages whose dependencies are already built/cached.
+        let mut ready = Vec::new();
+        let mut deferred = Vec::new();
+        for idx in remaining {
+            let deps_ready = preps[idx].pkg.dependencies.iter().all(|dep_name| {
+                built_names.contains(dep_name.as_str())
+                    || !preps.iter().any(|other| other.pkg.name == *dep_name)
+            });
+            if deps_ready {
+                ready.push(idx);
+            } else {
+                deferred.push(idx);
+            }
         }
-        let source_dir = if let Some(ref vend) = p.vendored_dir {
-            println!(
-                "  {} {} ({}) — vendored",
-                style("Using").cyan().bold(),
-                p.pkg.name,
-                p.pkg.version
-            );
-            vend.clone()
+        // Guard against cycles in metadata by draining deferred if no progress is possible.
+        if ready.is_empty() {
+            ready = std::mem::take(&mut deferred);
+        }
+
+        let mut layer_sources: Vec<(usize, PathBuf)> = Vec::with_capacity(ready.len());
+        for &idx in &ready {
+            let p = &preps[idx];
+            let source_dir = if let Some(ref vend) = p.vendored_dir {
+                println!(
+                    "  {} {} ({}) — vendored",
+                    style("Using").cyan().bold(),
+                    p.pkg.name,
+                    p.pkg.version
+                );
+                vend.clone()
+            } else {
+                fetched_sources[idx]
+                    .take()
+                    .expect("uncached non-vendored dependency must have resolved source")
+            };
+            println!("  {} {}...", style("Building").green().bold(), p.pkg.name);
+            layer_sources.push((idx, source_dir));
+        }
+
+        if layer_sources.len() == 1 {
+            let (idx, source_dir) = &layer_sources[0];
+            let p = &preps[*idx];
+            build_resolved_dep(
+                source_dir,
+                &p.install_prefix,
+                p.recipe.as_ref().map(|(r, _)| r),
+                profile,
+                None,
+            )?;
+            cmake_deps_slots[*idx] = Some(crate::inspect_installed_dependency(
+                &p.pkg.name,
+                &p.install_prefix,
+                p.recipe.as_ref().map(|(r, _)| r),
+            ));
         } else {
-            fetched_sources[idx]
-                .take()
-                .expect("uncached non-vendored dependency must have resolved source")
-        };
+            let total_jobs = std::env::var("BERU_JOBS")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&j| j > 0)
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
+                });
+            let per_dep_jobs = (total_jobs / layer_sources.len()).max(1);
+            let results: Vec<(usize, Result<crate::CMakeDependency>)> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(layer_sources.len());
+                for (idx, source_dir) in &layer_sources {
+                    let idx = *idx;
+                    let p = &preps[idx];
+                    handles.push(s.spawn(move || {
+                        let res = build_resolved_dep(
+                            source_dir,
+                            &p.install_prefix,
+                            p.recipe.as_ref().map(|(r, _)| r),
+                            profile,
+                            Some(per_dep_jobs),
+                        )
+                        .map(|()| {
+                            crate::inspect_installed_dependency(
+                                &p.pkg.name,
+                                &p.install_prefix,
+                                p.recipe.as_ref().map(|(r, _)| r),
+                            )
+                        });
+                        (idx, res)
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("dependency build worker panicked"))
+                    .collect()
+            });
 
-        println!("  {} {}...", style("Building").green().bold(), p.pkg.name);
-        build_resolved_dep(
-            &source_dir,
-            &p.install_prefix,
-            p.recipe.as_ref().map(|(r, _)| r),
-            profile,
-        )?;
+            for (idx, res) in results {
+                cmake_deps_slots[idx] = Some(res?);
+            }
+        }
 
-        cmake_deps_slots[idx] = Some(crate::inspect_installed_dependency(
-            &p.pkg.name,
-            &p.install_prefix,
-            p.recipe.as_ref().map(|(r, _)| r),
-        ));
+        for idx in ready {
+            built_names.insert(preps[idx].pkg.name.as_str());
+        }
+        remaining = deferred;
     }
 
     let mut prefix_paths = Vec::with_capacity(n);
@@ -245,6 +330,7 @@ fn build_resolved_dep(
     install_prefix: &Path,
     recipe: Option<&Recipe>,
     profile: &str,
+    jobs_override: Option<usize>,
 ) -> Result<()> {
     std::fs::create_dir_all(install_prefix)?;
 
@@ -252,16 +338,24 @@ fn build_resolved_dep(
         if r.build.system == "custom" {
             crate::build_dependency_custom(source_dir, install_prefix, &r.build.commands)?;
         } else {
-            crate::build_dependency_cmake(
+            crate::build_dependency_cmake_with_jobs(
                 source_dir,
                 install_prefix,
                 &r.build.cmake_args,
                 None,
                 profile,
+                jobs_override,
             )?;
         }
     } else {
-        crate::build_dependency_cmake(source_dir, install_prefix, &[], None, profile)?;
+        crate::build_dependency_cmake_with_jobs(
+            source_dir,
+            install_prefix,
+            &[],
+            None,
+            profile,
+            jobs_override,
+        )?;
     }
 
     Ok(())
@@ -328,6 +422,7 @@ pub fn resolve_and_build_locked_dep(
         &install_prefix,
         recipe.as_ref().map(|(r, _)| r),
         profile,
+        None,
     )?;
 
     Ok(install_prefix)

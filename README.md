@@ -36,7 +36,7 @@ For decades, C++ developers have struggled through sprawling `CMakeLists.txt` sc
 * **Deterministic Builds**: Every resolution is locked to exact versions and commit SHAs in `Beru.lock` for reproducible builds across machines and CI.
 * **Cryptographic ABI Isolation**: Dependencies are built once and cached globally under `~/.beru/cache/builds/<abi-hash>/`. Keys are computed from an exhaustive `AbiProfile` (compiler, version, stdlib, architecture, OS, build type, C++ standard, and features), preventing ABI poisoning.
 * **Zero-Friction Toolchain Setup**: `beru setup` inspects your host machine for `git`, `cmake`, C++ compilers (`clang++`, `g++`, MSVC `cl.exe`), and `ninja`, offering automatic remediation and PATH configuration.
-* **Built-in Memory Safety Guard**: Runs automatically on `check`, `build`, and `run` with Rust-style diagnostics (`E0101`–`E0109`, `W0101`–`W0106`), compiler warning flags, optional ASan/UBSan probing, auto-fix (`beru audit --fix`), and optional `clang-tidy` AST analysis (`beru audit --ast`).
+* **Built-in Memory Safety Guard**: Runs automatically on `check`, `build`, and `run` with Rust-style diagnostics (`E0101`–`E0109`, `W0101`–`W0107`), compiler warning flags, optional ASan/UBSan probing, auto-fix (`beru audit --fix --dry-run`), SARIF output (`--format sarif`), and optional `clang-tidy` AST analysis (`beru audit --ast`).
 * **Seamless IDE Integration**: Generates standard `beru-toolchain.cmake` and `CMakePresets.json`, giving CLion, VS Code, and Visual Studio instant autocompletion and debugging.
 
 ---
@@ -214,9 +214,9 @@ error[E0104]: cannot return reference to local variable `local`
    = note: `local` is destroyed when the current function returns
    = help: return by value, return a smart pointer (`std::unique_ptr`), or pass an output parameter
 ```
-* Detects `double-free` (`E0101`), `use-after-free` (`E0102`), `alloc-mismatch` (`E0103`), `dangling-return` (`E0104`), `dangling-view` (`E0105`), `use-after-move` (`E0106`), `dangling-alias` (`E0107`), `delete-managed-ptr` (`E0108`), `invalidated-ref` (`E0109`), and warnings (`W0101`–`W0106`, including potential leaks and uninitialized raw pointers).
-* Configure persistently in `Beru.toml` via `[safety]` (`enabled`, `strict`, `sanitize`, `compiler-warnings`, `ignore`).
-* Run `beru audit --strict`, `--json`, `--explain E0109`, `--fix` (initializes raw pointers to `nullptr`), or `--ast` (optional `clang-tidy` integration).
+* Detects `double-free` (`E0101`), `use-after-free` (`E0102`), `alloc-mismatch` (`E0103`), `dangling-return` (`E0104`), `dangling-view` (`E0105`), `use-after-move` (`E0106`), `dangling-alias` (`E0107`), `delete-managed-ptr` (`E0108`), `invalidated-ref` (`E0109`), and warnings (`W0101`–`W0107`, including potential leaks, uninitialized raw pointers, and `std::thread([&])` captures).
+* Configure persistently in `Beru.toml` via `[safety]` (`enabled`, `strict`, `sanitize`, `compiler-warnings`, `ignore`), or scaffold strict projects with `beru new my-app --strict-safety`.
+* Run `beru audit --strict`, `--format json|sarif`, `--explain E0109`, `--fix` (with `--dry-run`), or `--ast` (optional `clang-tidy` integration).
 
 ---
 
@@ -242,6 +242,7 @@ error[E0104]: cannot return reference to local variable `local`
 | | `beru test` | Build and execute tests in parallel with CTest |
 | | `beru clean` | Remove build artifacts and generated CMake files |
 | **Tooling & Env** | `beru setup` | Inspect and configure toolchain prerequisites (`git`, `cmake`, compiler, `ninja`) |
+| | `beru doctor` | Healthcheck for toolchain, sanitizers, linters, cache, and package index |
 | | `beru self-update` | Download and update to the latest Beru release binary |
 | | `beru install` | Install an executable binary globally to `~/.beru/bin` |
 | | `beru uninstall` | Remove an installed executable from `~/.beru/bin` |
