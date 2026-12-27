@@ -217,7 +217,11 @@ pub fn fetch_git(cache: &BeruCache, url: &str, pin: Option<&str>) -> Result<Path
 
     if std::env::var("BERU_OFFLINE").is_ok() {
         if let Some(pin) = pin {
-            let _ = std::process::Command::new("git")
+            let mut cmd = std::process::Command::new("git");
+            if cfg!(windows) {
+                cmd.args(["-c", "core.longpaths=true"]);
+            }
+            let _ = cmd
                 .args(["checkout", "--force", pin])
                 .current_dir(&repo_dir)
                 .output();
@@ -229,9 +233,13 @@ pub fn fetch_git(cache: &BeruCache, url: &str, pin: Option<&str>) -> Result<Path
         git_fetch_and_checkout(&repo_dir, pin)?;
     } else {
         // Just pull default branch
-        let output = std::process::Command::new("git")
+        let mut cmd = std::process::Command::new("git");
+        if cfg!(windows) {
+            cmd.args(["-c", "core.longpaths=true"]);
+        }
+        let output = cmd
             .current_dir(&repo_dir)
-            .args(["pull", "--depth", "1", "origin"])
+            .args(["pull", "--depth", "1", "--no-tags", "origin"])
             .output()
             .context("failed to pull default branch")?;
 
@@ -246,8 +254,20 @@ pub fn fetch_git(cache: &BeruCache, url: &str, pin: Option<&str>) -> Result<Path
 
 /// Git fetch + checkout a specific ref.
 fn git_fetch_and_checkout(repo_dir: &Path, refspec: &str) -> Result<()> {
-    let output = std::process::Command::new("git")
-        .args(["fetch", "--depth", "1", "origin", refspec])
+    let mut fetch_cmd = std::process::Command::new("git");
+    if cfg!(windows) {
+        fetch_cmd.args(["-c", "core.longpaths=true"]);
+    }
+    let output = fetch_cmd
+        .args([
+            "fetch",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "--no-tags",
+            "origin",
+            refspec,
+        ])
         .current_dir(repo_dir)
         .output()
         .context("failed to run git fetch")?;
@@ -258,7 +278,11 @@ fn git_fetch_and_checkout(repo_dir: &Path, refspec: &str) -> Result<()> {
     }
 
     // `FETCH_HEAD` will contain the fetched commit, whether refspec was a tag or SHA
-    let output = std::process::Command::new("git")
+    let mut co_cmd = std::process::Command::new("git");
+    if cfg!(windows) {
+        co_cmd.args(["-c", "core.longpaths=true"]);
+    }
+    let output = co_cmd
         .args(["checkout", "--force", "FETCH_HEAD"])
         .current_dir(repo_dir)
         .output()

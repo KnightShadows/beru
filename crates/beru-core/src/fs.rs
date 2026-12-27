@@ -7,9 +7,9 @@ use std::sync::{Mutex, OnceLock};
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 type ToolCacheKey = (&'static str, Option<OsString>);
-static TOOL_PATH_CACHE: OnceLock<Mutex<HashMap<ToolCacheKey, PathBuf>>> = OnceLock::new();
+static TOOL_PATH_CACHE: OnceLock<Mutex<HashMap<ToolCacheKey, Option<PathBuf>>>> = OnceLock::new();
 
-/// Resolve a tool binary on `PATH` and cache the resolved [`PathBuf`] in memory
+/// Resolve a tool binary on `PATH` and cache the result (hits and misses) in memory
 /// keyed by `(binary_name, current PATH)` to skip repeated `PATH` directory walks.
 pub fn which_cached(binary: &'static str) -> Result<PathBuf> {
     let key = (binary, std::env::var_os("PATH"));
@@ -17,14 +17,16 @@ pub fn which_cached(binary: &'static str) -> Result<PathBuf> {
     if let Ok(guard) = cache.lock()
         && let Some(cached) = guard.get(&key)
     {
-        return Ok(cached.clone());
+        return cached
+            .clone()
+            .with_context(|| format!("{binary} not found on PATH"));
     }
 
-    let resolved = which::which(binary).with_context(|| format!("{binary} not found on PATH"))?;
+    let resolved = which::which(binary).ok();
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, resolved.clone());
     }
-    Ok(resolved)
+    resolved.with_context(|| format!("{binary} not found on PATH"))
 }
 
 /// Encode a byte slice as a lowercase hexadecimal string with a single allocation.

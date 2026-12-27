@@ -920,6 +920,57 @@ pub fn analyze_cpp_source(
             });
         }
 
+        // 11c. Detect `std::string_view` bound to a temporary `std::string` (E0110).
+        if let Some((col, view_var, desc)) = find_dangling_temp_view(&sanitized)
+            && !is_suppressed("E0110", "dangling-temp-view")
+        {
+            diagnostics.push(SafetyDiagnostic {
+                code: "E0110",
+                rule: "dangling-temp-view",
+                severity: SafetySeverity::Error,
+                message: format!("`{view_var}` borrows from a temporary object ({desc})"),
+                file: file.to_path_buf(),
+                line: line_no,
+                column: col,
+                line_text: raw_line.to_string(),
+                span_len: view_var.len(),
+                note: Some(
+                    "the temporary object is destroyed at the end of this statement, leaving the view dangling"
+                        .to_string(),
+                ),
+                help: Some(
+                    "store the owning `std::string` in a named variable first, or change the variable type to `std::string`"
+                        .to_string(),
+                ),
+            });
+        }
+
+        // 11d. Detect non-literal format string passed to C printf-family functions (W0108).
+        if let Some((col, func_name, arg_name)) = find_c_format_var(&sanitized)
+            && !is_suppressed("W0108", "c-format-var")
+        {
+            diagnostics.push(SafetyDiagnostic {
+                code: "W0108",
+                rule: "c-format-var",
+                severity: SafetySeverity::Warning,
+                message: format!(
+                    "format string argument `{arg_name}` to `{func_name}` is not a string literal"
+                ),
+                file: file.to_path_buf(),
+                line: line_no,
+                column: col,
+                line_text: raw_line.to_string(),
+                span_len: func_name.len(),
+                note: Some(
+                    "passing untrusted runtime strings as a format string risks arbitrary reads/writes or crashes"
+                        .to_string(),
+                ),
+                help: Some(format!(
+                    "use `{func_name}(\"%s\", {arg_name})`, `std::cout`, or `std::format`/`fmt::print`"
+                )),
+            });
+        }
+
         // Track mutations that can invalidate iterators/pointers/references into containers.
         if let Some((container, mutation)) = find_container_mutation(&sanitized) {
             let is_node_container = tracker
@@ -1887,6 +1938,11 @@ pub fn explain_safety_code(code: &str) -> Option<&'static str> {
              Unsafe:\n  auto it = v.begin();\n  v.push_back(42);\n  return *it; // E0109\n\n\
              Safe:\n  size_t idx = 0;\n  v.push_back(42);\n  return v[idx];\n",
         ),
+        "E0110" | "DANGLING-TEMP-VIEW" => Some(
+            "E0110 (dangling-temp-view): Binding a `std::string_view` to a temporary `std::string` (or `.str()` / `a + b`) leaves the view dangling after the statement ends.\n\n\
+             Unsafe:\n  std::string_view sv = std::string(\"hi\"); // E0110\n  std::string_view s2 = a + b; // E0110\n\n\
+             Safe:\n  std::string owner = \"hi\";\n  std::string_view sv = owner;\n",
+        ),
         "W0101" | "RAW-NEW" => Some(
             "W0101 (raw-new): Raw `new`/`new[]` requires manual cleanup on every control-flow and exception path.\n\n\
              Safe:\n  auto p = std::make_unique<T>(args...);\n  std::vector<T> arr(n);\n",
@@ -1912,6 +1968,11 @@ pub fn explain_safety_code(code: &str) -> Option<&'static str> {
             "W0107 (thread-ref-capture): Spawning a `std::thread` with a `[&]` reference capture risks dangling references and data races if the thread outlives local variables.\n\n\
              Unsafe:\n  std::thread t([&] { work(x); }); // W0107\n\n\
              Safe:\n  std::thread t([x] { work(x); });\n",
+        ),
+        "W0108" | "C-FORMAT-VAR" => Some(
+            "W0108 (c-format-var): Passing a runtime variable instead of a string literal as the format string to `printf`/`fprintf`/`snprintf` can cause format-string vulnerabilities.\n\n\
+             Unsafe:\n  printf(user_msg); // W0108\n\n\
+             Safe:\n  printf(\"%s\", user_msg);\n",
         ),
         _ => None,
     }
@@ -1991,6 +2052,63 @@ pub fn format_safety_report_sarif(report: &SafetyReport, project_dir: &Path) -> 
     }
     out.push_str("]\n    }\n  ]\n}\n");
     out
+}
+
+fn find_dangling_temp_view(line: &str) -> Option<(usize, String, &'static str)> {
+    let trimmed = line.trim();
+    let sv_pos = find_word(trimmed, "string_view")?;
+    let eq_pos = trimmed.find('=')?;
+    if sv_pos > eq_pos {
+        return None;
+    }
+    let next = trimmed.as_bytes().get(eq_pos + 1).copied();
+    if next == Some(b'=') {
+        return None;
+    }
+    let view_var = parse_assigned_ident(trimmed)?;
+    let rhs = trimmed[eq_pos + 1..].trim().trim_end_matches(';').trim();
+    let desc = if find_word(rhs, "string").is_some_and(|p| {
+        let after = rhs[p + "string".len()..].trim_start();
+        after.starts_with('(') || after.starts_with('{')
+    }) {
+        "temporary `std::string`"
+    } else if rhs.contains(".str()") {
+        "temporary returned by `.str()`"
+    } else if rhs.contains('+') {
+        "temporary string concatenation"
+    } else {
+        return None;
+    };
+    let col = line.find(&view_var).map(|p| p + 1).unwrap_or(1);
+    Some((col, view_var, desc))
+}
+
+fn find_c_format_var(line: &str) -> Option<(usize, &'static str, String)> {
+    // Check `printf(arg)`, `fprintf(stream, arg)`, `snprintf(buf, n, arg)`.
+    const SPECS: [(&str, usize); 3] = [("printf", 0), ("fprintf", 1), ("snprintf", 2)];
+    for (func, fmt_idx) in SPECS {
+        if let Some(pos) = find_word(line, func) {
+            let after = line[pos + func.len()..].trim_start();
+            let Some(inner) = after.strip_prefix('(') else {
+                continue;
+            };
+            let Some(close) = inner.find(')') else {
+                continue;
+            };
+            let args: Vec<&str> = inner[..close].split(',').collect();
+            let Some(fmt_arg) = args.get(fmt_idx).map(|s| s.trim()) else {
+                continue;
+            };
+            // String literals are replaced with spaces by `strip_comments_and_literals`, so `fmt_arg` is empty.
+            if !fmt_arg.is_empty()
+                && fmt_arg.bytes().all(is_ident_byte)
+                && !fmt_arg.as_bytes()[0].is_ascii_digit()
+            {
+                return Some((pos + 1, func, fmt_arg.to_string()));
+            }
+        }
+    }
+    None
 }
 
 fn find_thread_ref_capture(line: &str) -> Option<usize> {
@@ -2756,5 +2874,34 @@ void wide_copy(wchar_t* dst, const wchar_t* src) {
             codes.contains(&"W0104"),
             "expected W0104 wcscpy warning: {codes:?}"
         );
+    }
+
+    #[test]
+    fn test_dangling_temp_view_and_c_format_var() {
+        let src = r#"
+void bad(const char* user_msg, std::string a, std::string b) {
+    std::string_view sv1 = std::string("temp");
+    std::string_view sv2 = a + b;
+    std::string_view ok = a;
+    printf(user_msg);
+    printf("hello %s\n", user_msg);
+    fprintf(stderr, user_msg);
+    snprintf(buf, n, "%s", user_msg);
+    (void)sv1;
+    (void)sv2;
+    (void)ok;
+}
+"#;
+        let diags = analyze_cpp_source(
+            Path::new("src/new_rules.cpp"),
+            src,
+            &SafetyOptions::default(),
+        );
+        let e0110_count = diags.iter().filter(|d| d.code == "E0110").count();
+        let w0108_count = diags.iter().filter(|d| d.code == "W0108").count();
+        assert_eq!(e0110_count, 2, "expected 2 E0110 findings: {diags:#?}");
+        assert_eq!(w0108_count, 2, "expected 2 W0108 findings: {diags:#?}");
+        assert!(explain_safety_code("E0110").is_some());
+        assert!(explain_safety_code("W0108").is_some());
     }
 }

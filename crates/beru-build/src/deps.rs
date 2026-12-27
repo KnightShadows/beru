@@ -271,7 +271,7 @@ pub fn prepare_locked_dependencies(
     if cached_indices.len() == 1 {
         let idx = cached_indices[0];
         let p = &preps[idx];
-        cmake_deps_slots[idx] = Some(crate::inspect_installed_dependency(
+        cmake_deps_slots[idx] = Some(load_or_inspect_dependency(
             &p.pkg.name,
             &p.install_prefix,
             p.recipe.as_ref().map(|(r, _)| r),
@@ -282,7 +282,7 @@ pub fn prepare_locked_dependencies(
             for &idx in &cached_indices {
                 let p = &preps[idx];
                 handles.push(s.spawn(move || {
-                    let dep = crate::inspect_installed_dependency(
+                    let dep = load_or_inspect_dependency(
                         &p.pkg.name,
                         &p.install_prefix,
                         p.recipe.as_ref().map(|(r, _)| r),
@@ -365,7 +365,7 @@ pub fn prepare_locked_dependencies(
                 profile,
                 None,
             )?;
-            cmake_deps_slots[*idx] = Some(crate::inspect_installed_dependency(
+            cmake_deps_slots[*idx] = Some(load_or_inspect_dependency(
                 &p.pkg.name,
                 &p.install_prefix,
                 p.recipe.as_ref().map(|(r, _)| r),
@@ -398,7 +398,7 @@ pub fn prepare_locked_dependencies(
                             Some(per_dep_jobs),
                         )
                         .map(|()| {
-                            crate::inspect_installed_dependency(
+                            load_or_inspect_dependency(
                                 &p.pkg.name,
                                 &p.install_prefix,
                                 p.recipe.as_ref().map(|(r, _)| r),
@@ -520,6 +520,27 @@ fn build_resolved_dep(
             )?;
         }
 
+        // Inspect once inside staging and persist `.beru-cmake.toml` so warm builds
+        // skip directory walks and CMake config parsing completely.
+        let inspected = crate::inspect_installed_dependency(pkg_name, &staging_prefix, recipe);
+        // Remap staging prefix paths to the final install_prefix before persisting.
+        let remapped = crate::CMakeDependency {
+            package_name: inspected.package_name,
+            targets: inspected.targets,
+            link_libs: inspected.link_libs,
+            include_dirs: inspected
+                .include_dirs
+                .into_iter()
+                .map(|d| match d.strip_prefix(&staging_prefix) {
+                    Ok(rel) => install_prefix.join(rel),
+                    Err(_) => d,
+                })
+                .collect(),
+        };
+        if let Ok(serialized) = toml::to_string(&remapped) {
+            let _ = std::fs::write(staging_prefix.join(".beru-cmake.toml"), serialized);
+        }
+
         // Write completion and identity marker last so partial installs are never cache hits.
         let meta = format!(
             "{{\"package\":\"{}\",\"version\":\"{}\",\"build_key\":\"{}\"}}\n",
@@ -567,6 +588,24 @@ fn build_resolved_dep(
     }
 
     Ok(())
+}
+
+fn load_or_inspect_dependency(
+    pkg_name: &str,
+    install_prefix: &Path,
+    recipe: Option<&Recipe>,
+) -> crate::CMakeDependency {
+    let meta_path = install_prefix.join(".beru-cmake.toml");
+    if let Ok(content) = std::fs::read_to_string(&meta_path)
+        && let Ok(dep) = toml::from_str::<crate::CMakeDependency>(&content)
+    {
+        return dep;
+    }
+    let dep = crate::inspect_installed_dependency(pkg_name, install_prefix, recipe);
+    if let Ok(serialized) = toml::to_string(&dep) {
+        let _ = std::fs::write(&meta_path, serialized);
+    }
+    dep
 }
 
 fn meta_matches_key(prefix: &Path, expected_key: &str) -> bool {

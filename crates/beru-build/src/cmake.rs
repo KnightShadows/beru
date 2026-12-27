@@ -202,6 +202,7 @@ pub fn build_dependency_cmake_with_jobs(
         "-DBUILD_TESTS=OFF",
         "-DFMT_TEST=OFF",
         "-DFMT_DOC=OFF",
+        "-DJSON_BuildTests=OFF",
         "-DSPDLOG_BUILD_TESTS=OFF",
         "-DSPDLOG_BUILD_EXAMPLE=OFF",
         "-DCATCH_BUILD_TESTING=OFF",

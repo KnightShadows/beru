@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// Metadata about a dependency for CMake linking.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CMakeDependency {
     /// The CMake package name to find (e.g. `fmt`, `Eigen3`).
     pub package_name: Option<String>,
@@ -113,6 +113,50 @@ pub fn generate_toolchain_cmake_with_config(
         "set(CMAKE_BUILD_TYPE {} CACHE STRING \"Build type (set by Beru)\")\n\n",
         cmake_build_type
     ));
+
+    // Auto-detect compiler caching launchers (sccache / ccache) for faster clean rebuilds
+    if let Ok(launcher) =
+        beru_core::fs::which_cached("sccache").or_else(|_| beru_core::fs::which_cached("ccache"))
+    {
+        let escaped = normalize_cmake_path(&launcher);
+        content.push_str("# Compiler cache launcher (auto-detected by Beru)\n");
+        content.push_str(&format!(
+            "set(CMAKE_C_COMPILER_LAUNCHER \"{0}\" CACHE STRING \"\" FORCE)\n\
+             set(CMAKE_CXX_COMPILER_LAUNCHER \"{0}\" CACHE STRING \"\" FORCE)\n\n",
+            escaped
+        ));
+    }
+
+    // Auto-detect fast linkers (mold on Linux, lld on GCC/Clang) for faster links
+    if cfg!(target_os = "linux") && beru_core::fs::which_cached("mold").is_ok() {
+        content.push_str("# Fast linker (auto-detected by Beru)\n");
+        content
+            .push_str("add_link_options(\"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fuse-ld=mold>\")\n\n");
+    } else if beru_core::fs::which_cached("ld.lld").is_ok()
+        || beru_core::fs::which_cached("lld").is_ok()
+    {
+        content.push_str("# Fast linker (auto-detected by Beru)\n");
+        content
+            .push_str("add_link_options(\"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fuse-ld=lld>\")\n\n");
+    }
+
+    // Auto-detect compiler caching launchers and fast linkers in a single PATH pass
+    let opt_tools = detect_optional_build_tools();
+    if let Some(ref launcher) = opt_tools.launcher {
+        let escaped = normalize_cmake_path(launcher);
+        content.push_str("# Compiler cache launcher (auto-detected by Beru)\n");
+        content.push_str(&format!(
+            "set(CMAKE_C_COMPILER_LAUNCHER \"{0}\" CACHE STRING \"\" FORCE)\n\
+             set(CMAKE_CXX_COMPILER_LAUNCHER \"{0}\" CACHE STRING \"\" FORCE)\n\n",
+            escaped
+        ));
+    }
+    if let Some(linker_flag) = opt_tools.fast_linker_flag {
+        content.push_str("# Fast linker (auto-detected by Beru)\n");
+        content.push_str(&format!(
+            "add_link_options(\"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:{linker_flag}>\")\n\n"
+        ));
+    }
 
     if let Some(warnings) = config.warnings {
         content.push_str("# Compiler warning flags (configured by Beru profile)\n");
@@ -349,6 +393,86 @@ fn normalize_cmake_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
     stripped.replace('\\', "/")
+}
+
+#[derive(Debug, Clone, Default)]
+struct OptionalBuildTools {
+    launcher: Option<PathBuf>,
+    fast_linker_flag: Option<&'static str>,
+}
+
+/// Probe `PATH` once for optional compiler launchers (`sccache`/`ccache`) and
+/// fast linkers (`mold`/`lld`), avoiding repeated `PATHEXT` scans.
+fn detect_optional_build_tools() -> OptionalBuildTools {
+    use std::ffi::OsString;
+    use std::sync::{Mutex, OnceLock};
+
+    type OptToolCache = Option<(Option<OsString>, OptionalBuildTools)>;
+    static CACHE: OnceLock<Mutex<OptToolCache>> = OnceLock::new();
+    let path_var = std::env::var_os("PATH");
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((ref cached_path, ref tools)) = *guard
+        && *cached_path == path_var
+    {
+        return tools.clone();
+    }
+
+    let mut tools = OptionalBuildTools::default();
+    let mut sccache: Option<PathBuf> = None;
+    let mut ccache: Option<PathBuf> = None;
+    let mut has_mold = false;
+    let mut has_lld = false;
+
+    if let Some(ref pv) = path_var {
+        for dir in std::env::split_paths(pv) {
+            if sccache.is_none() {
+                sccache = find_exe_in_dir(&dir, "sccache");
+            }
+            if sccache.is_none() && ccache.is_none() {
+                ccache = find_exe_in_dir(&dir, "ccache");
+            }
+            if cfg!(target_os = "linux") && !has_mold && find_exe_in_dir(&dir, "mold").is_some() {
+                has_mold = true;
+            }
+            if !has_lld
+                && (find_exe_in_dir(&dir, "ld.lld").is_some()
+                    || find_exe_in_dir(&dir, "lld").is_some())
+            {
+                has_lld = true;
+            }
+            if sccache.is_some() && (has_mold || !cfg!(target_os = "linux")) && has_lld {
+                break;
+            }
+        }
+    }
+
+    tools.launcher = sccache.or(ccache);
+    tools.fast_linker_flag = if cfg!(target_os = "linux") && has_mold {
+        Some("-fuse-ld=mold")
+    } else if has_lld {
+        Some("-fuse-ld=lld")
+    } else {
+        None
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((path_var, tools.clone()));
+    }
+    tools
+}
+
+fn find_exe_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let candidate = if cfg!(windows) {
+        dir.join(format!("{name}.exe"))
+    } else {
+        dir.join(name)
+    };
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
 }
 
 fn emit_include_dir(content: &mut String, seen_includes: &mut HashSet<String>, dir: &Path) {

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.9] - 2026-12-27
+
+### 🛡️ Memory Safety Guard Enhancements
+* **New Error `E0110` (`dangling-temp-view`)**: Flags binding a `std::string_view` to a temporary `std::string(...)`, `.str()`, or string concatenation (`a + b`) that is destroyed at the end of the statement.
+* **New Warning `W0108` (`c-format-var`)**: Flags passing a non-literal runtime variable as the format string argument to `printf`, `fprintf`, or `snprintf` (format-string vulnerability risk).
+* **Explainers & Tests**: Added `beru audit --explain E0110` / `W0108` guides and unit test coverage (`test_dangling_temp_view_and_c_format_var`).
+
+### ⚡ Performance & Windows Reliability
+* **5.5× Faster Cold Builds (`nlohmann-json`)**: Added `-DJSON_BuildTests=OFF` to default dependency CMake disables so `nlohmann-json` stops compiling all 168 unit tests (also avoids Windows `cc1plus.exe: out of memory`).
+* **Windows Long Paths & Partial Clones**: Passes `-c core.longpaths=true` on Windows `git` operations and uses `--depth 1 --filter=blob:none --no-tags` for smaller/faster git fetches.
+* **Cached Dependency Inspection (`.beru-cmake.toml`)**: Persists inspected `CMakeDependency` metadata inside each cached dependency prefix so warm builds skip re-walking `lib/`/`share/` and re-parsing `*Config.cmake`/`*.pc` files.
+* **Auto-Detected Compiler Cache & Fast Linker**: Single-pass `PATH` probe (`detect_optional_build_tools`) auto-configures `sccache`/`ccache` and `mold`/`lld` when installed; `which_cached` now caches misses too.
+* **Optimized Release Profile**: Added `[profile.release]` with `lto = "thin"`, `codegen-units = 1`, and `strip = true`.
+
 ## [0.6.8] - 2026-12-27
 
 ### 🐛 Bug Fixes
