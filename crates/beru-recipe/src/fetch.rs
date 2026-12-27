@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{debug, info};
 
@@ -9,6 +10,7 @@ use beru_core::cache::BeruCache;
 
 static HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
 static DEST_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn http_client() -> Result<&'static reqwest::blocking::Client> {
     if let Some(client) = HTTP_CLIENT.get() {
@@ -94,16 +96,45 @@ pub fn fetch_tarball(cache: &BeruCache, url: &str, expected_sha256: &str) -> Res
 
     debug!("SHA-256 verified: {}", expected_sha256);
 
+    let parent = dest_dir
+        .parent()
+        .context("source cache destination has no parent directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create {}", parent.display()))?;
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging_name = format!(
+        ".staging-{}-{}-{}",
+        dest_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("src"),
+        std::process::id(),
+        seq
+    );
+    let staging_dir = parent.join(staging_name);
+
     let extract_res = (|| -> Result<()> {
-        std::fs::create_dir_all(&dest_dir)
-            .with_context(|| format!("failed to create {}", dest_dir.display()))?;
-        extract_tarball(&bytes, &dest_dir)
+        std::fs::create_dir_all(&staging_dir)
+            .with_context(|| format!("failed to create {}", staging_dir.display()))?;
+        extract_tarball(&bytes, &staging_dir)
             .with_context(|| format!("failed to extract tarball from {url}"))?;
+        if let Err(rename_err) = std::fs::rename(&staging_dir, &dest_dir) {
+            if dest_dir.exists() {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+            } else {
+                return Err(rename_err).with_context(|| {
+                    format!(
+                        "failed to move extracted archive into {}",
+                        dest_dir.display()
+                    )
+                });
+            }
+        }
         Ok(())
     })();
 
     if let Err(e) = extract_res {
-        let _ = std::fs::remove_dir_all(&dest_dir);
+        let _ = std::fs::remove_dir_all(&staging_dir);
         return Err(e);
     }
 

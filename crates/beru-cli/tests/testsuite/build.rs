@@ -234,3 +234,192 @@ fn test_beru_build_multiple_dependencies_cold_and_cached() {
         .stdout(predicate::str::contains("dep-b (1.0.0) — cached"))
         .stdout(predicate::str::contains("built successfully"));
 }
+
+#[test]
+fn test_path_dependency_change_invalidates_cached_build() {
+    let p = project("stale-cache-app")
+        .file(
+            "../mut-dep/Beru.toml",
+            r#"
+            [package]
+            name = "mut-dep"
+            version = "1.0.0"
+            type = "header-only"
+            "#,
+        )
+        .file(
+            "../mut-dep/CMakeLists.txt",
+            r#"
+            cmake_minimum_required(VERSION 3.20)
+            project(mut-dep LANGUAGES NONE)
+            install(DIRECTORY include/ DESTINATION include)
+            "#,
+        )
+        .file(
+            "../mut-dep/include/mut_dep.hpp",
+            "#pragma once\ninline int dep_val() { return 1; }\n",
+        )
+        .file(
+            "Beru.toml",
+            r#"
+            [package]
+            name = "stale-cache-app"
+            version = "0.1.0"
+            cxx-std = "c++17"
+            type = "executable"
+
+            [dependencies]
+            mut-dep = { path = "../mut-dep" }
+            "#,
+        )
+        .file(
+            "CMakeLists.txt",
+            r#"
+            cmake_minimum_required(VERSION 3.20)
+            project(stale-cache-app LANGUAGES CXX)
+            add_executable(stale-cache-app src/main.cpp)
+            if(COMMAND beru_link_dependencies)
+                beru_link_dependencies(stale-cache-app)
+            endif()
+            "#,
+        )
+        .file(
+            "src/main.cpp",
+            r#"
+            #include <iostream>
+            #include <mut_dep.hpp>
+            int main() {
+                std::cout << "val=" << dep_val() << "\n";
+                return 0;
+            }
+            "#,
+        )
+        .build();
+
+    p.beru("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("val=1"));
+
+    // Modify path dependency header while keeping the same version string "1.0.0"
+    std::fs::write(
+        p.root().join("../mut-dep/include/mut_dep.hpp"),
+        "#pragma once\ninline int dep_val() { return 2; }\n",
+    )
+    .unwrap();
+
+    p.beru("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("val=2"));
+}
+
+#[test]
+fn test_build_after_check_does_not_skip_as_fresh() {
+    let p = project("check-then-build")
+        .file(
+            "Beru.toml",
+            r#"
+            [package]
+            name = "check-then-build"
+            version = "0.1.0"
+            cxx-std = "c++17"
+            type = "executable"
+            "#,
+        )
+        .file("src/main.cpp", "int main() { return 0; }\n")
+        .build();
+
+    p.beru("check").assert().success();
+    p.beru("build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(fresh)").not());
+}
+
+#[test]
+fn test_lockfile_updated_on_version_change_and_removal() {
+    let p = project("lockfile-stale-app")
+        .file(
+            "../dep-one/Beru.toml",
+            r#"
+            [package]
+            name = "dep-one"
+            version = "1.0.0"
+            type = "header-only"
+            "#,
+        )
+        .file(
+            "../dep-one/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(dep-one LANGUAGES NONE)\ninstall(DIRECTORY include/ DESTINATION include)\n",
+        )
+        .file(
+            "../dep-one/include/dep_one.hpp",
+            "#pragma once\ninline int one() { return 1; }\n",
+        )
+        .file(
+            "../dep-two/Beru.toml",
+            r#"
+            [package]
+            name = "dep-two"
+            version = "1.0.0"
+            type = "header-only"
+            "#,
+        )
+        .file(
+            "../dep-two/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(dep-two LANGUAGES NONE)\ninstall(DIRECTORY include/ DESTINATION include)\n",
+        )
+        .file(
+            "../dep-two/include/dep_two.hpp",
+            "#pragma once\ninline int two() { return 2; }\n",
+        )
+        .file(
+            "Beru.toml",
+            r#"
+            [package]
+            name = "lockfile-stale-app"
+            version = "0.1.0"
+            cxx-std = "c++17"
+            type = "executable"
+
+            [dependencies]
+            dep-one = { path = "../dep-one" }
+            dep-two = { path = "../dep-two" }
+            "#,
+        )
+        .file(
+            "src/main.cpp",
+            "int main() { return 0; }\n",
+        )
+        .build();
+
+    p.beru("build").assert().success();
+    let lock1 = std::fs::read_to_string(p.root().join("Beru.lock")).unwrap();
+    assert!(lock1.contains("dep-one"));
+    assert!(lock1.contains("dep-two"));
+
+    // Remove dep-two from manifest and rebuild
+    std::fs::write(
+        p.root().join("Beru.toml"),
+        r#"
+        [package]
+        name = "lockfile-stale-app"
+        version = "0.1.0"
+        cxx-std = "c++17"
+        type = "executable"
+
+        [dependencies]
+        dep-one = { path = "../dep-one" }
+        "#,
+    )
+    .unwrap();
+
+    p.beru("build").assert().success();
+    let lock2 = std::fs::read_to_string(p.root().join("Beru.lock")).unwrap();
+    assert!(lock2.contains("dep-one"));
+    assert!(
+        !lock2.contains("dep-two"),
+        "removed dependency must be pruned from Beru.lock, got:\n{lock2}"
+    );
+}

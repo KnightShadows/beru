@@ -164,12 +164,14 @@ pub fn build_dependency_cmake_with_jobs(
     profile: &str,
     jobs_override: Option<usize>,
 ) -> Result<()> {
-    let build_dir = source_dir.join("_beru_build");
-
-    if build_dir.exists() {
-        std::fs::remove_dir_all(&build_dir)
-            .with_context(|| format!("failed to clean {}", build_dir.display()))?;
-    }
+    // Use an isolated temporary build directory so concurrent builds of the same
+    // source (e.g. different ABIs or separate processes) never clobber each other
+    // and vendored/path dependency trees stay clean.
+    let temp_build = tempfile::Builder::new()
+        .prefix("beru-dep-build-")
+        .tempdir()
+        .context("failed to create temporary dependency build directory")?;
+    let build_dir = temp_build.path();
 
     let cmake_build_type = match profile {
         "debug" => "Debug",
@@ -181,6 +183,18 @@ pub fn build_dependency_cmake_with_jobs(
 
     let mut extra_args = cmake_args.to_vec();
     extra_args.push(format!("-DCMAKE_BUILD_TYPE={}", cmake_build_type));
+
+    // Ensure dependency builds use the same detected C++ compiler (respecting CXX)
+    // as the project's AbiProfile unless caller explicitly configured one.
+    if toolchain_file.is_none()
+        && !extra_args
+            .iter()
+            .any(|arg| arg.starts_with("-DCMAKE_CXX_COMPILER"))
+        && let Ok(compiler) = beru_core::toolchain::detect_compiler()
+    {
+        let comp_path = compiler.path.to_string_lossy().replace('\\', "/");
+        extra_args.push(format!("-DCMAKE_CXX_COMPILER={comp_path}"));
+    }
 
     // Disable test suites, examples, and docs for dependencies by default
     let default_disables = [
@@ -203,14 +217,14 @@ pub fn build_dependency_cmake_with_jobs(
 
     cmake_configure(
         source_dir,
-        &build_dir,
+        build_dir,
         install_prefix,
         &extra_args,
         toolchain_file,
     )?;
 
-    cmake_build_with_jobs(&build_dir, None, Some(cmake_build_type), jobs_override)?;
-    cmake_install(&build_dir, Some(cmake_build_type))?;
+    cmake_build_with_jobs(build_dir, None, Some(cmake_build_type), jobs_override)?;
+    cmake_install(build_dir, Some(cmake_build_type))?;
 
     Ok(())
 }
@@ -328,14 +342,9 @@ fn hash_file_meta(hasher: &mut sha2::Sha256, path: &Path, base: &Path) {
     let rel = path.strip_prefix(base).unwrap_or(path);
     hasher.update(rel.to_string_lossy().as_bytes());
     hasher.update(b":");
-    if let Ok(meta) = std::fs::metadata(path) {
-        hasher.update(meta.len().to_le_bytes());
-        if let Ok(mtime) = meta.modified()
-            && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
-        {
-            hasher.update(dur.as_secs().to_le_bytes());
-            hasher.update(dur.subsec_nanos().to_le_bytes());
-        }
+    if let Ok(bytes) = std::fs::read(path) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
     } else {
         hasher.update(b"missing");
     }
@@ -445,5 +454,27 @@ mod tests {
         )
         .unwrap();
         assert!(!is_cmake_cache_valid(&cache, &src, Some(&tc)));
+    }
+
+    #[test]
+    fn test_fingerprint_changes_on_same_length_content_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        let tc = proj.join("beru-toolchain.cmake");
+        std::fs::write(&tc, "# tc\n").unwrap();
+        let main = proj.join("src/main.cpp");
+
+        std::fs::write(&main, "int main() { return 0; }\n").unwrap();
+        let fp1 = compute_project_fingerprint(&proj, &tc, "debug", Some("proj"));
+
+        // Exact same byte length edit
+        std::fs::write(&main, "int main() { return 1; }\n").unwrap();
+        let fp2 = compute_project_fingerprint(&proj, &tc, "debug", Some("proj"));
+
+        assert_ne!(
+            fp1, fp2,
+            "fingerprint must change when file contents change even with identical length"
+        );
     }
 }

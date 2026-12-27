@@ -47,41 +47,47 @@ pub fn exec(_args: OutdatedArgs) -> Result<()> {
 
     for pkg in &lock.packages {
         let current_parts = beru_resolve::parse_version_parts(&pkg.version).ok();
-        let mut available = provider
-            .fetch_available_versions(&pkg.name)
-            .unwrap_or_default();
-        available.sort();
+        let (latest_str, status, has_update) = match provider.fetch_available_versions(&pkg.name) {
+            Err(_) => (
+                "-".to_string(),
+                style("Unknown (not found in index)").yellow().to_string(),
+                false,
+            ),
+            Ok(mut available) => {
+                available.sort();
+                let latest_semver = available.last().cloned();
+                let latest_str = latest_semver
+                    .as_ref()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| pkg.version.clone());
+                let latest_parts = beru_resolve::parse_version_parts(&latest_str).ok();
 
-        let latest_semver = available.last().cloned();
-        let latest_str = latest_semver
-            .as_ref()
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| pkg.version.clone());
-        let latest_parts = beru_resolve::parse_version_parts(&latest_str).ok();
-
-        let (status, has_update) = match (current_parts, latest_parts) {
-            (Some(curr), Some(lat)) if lat > curr => {
-                if lat.0 > curr.0 {
-                    (
-                        style("Update available (major)")
-                            .yellow()
-                            .bold()
-                            .to_string(),
-                        true,
-                    )
-                } else if lat.1 > curr.1 {
-                    (
-                        style("Update available (minor)").cyan().bold().to_string(),
-                        true,
-                    )
-                } else {
-                    (
-                        style("Update available (patch)").green().bold().to_string(),
-                        true,
-                    )
-                }
+                let (status, has_update) = match (current_parts, latest_parts) {
+                    (Some(curr), Some(lat)) if lat > curr => {
+                        if lat.0 > curr.0 {
+                            (
+                                style("Update available (major)")
+                                    .yellow()
+                                    .bold()
+                                    .to_string(),
+                                true,
+                            )
+                        } else if lat.1 > curr.1 {
+                            (
+                                style("Update available (minor)").cyan().bold().to_string(),
+                                true,
+                            )
+                        } else {
+                            (
+                                style("Update available (patch)").green().bold().to_string(),
+                                true,
+                            )
+                        }
+                    }
+                    _ => (style("Up to date").dim().to_string(), false),
+                };
+                (latest_str, status, has_update)
             }
-            _ => (style("Up to date").dim().to_string(), false),
         };
 
         rows.push(Row {

@@ -285,3 +285,29 @@ fn test_beru_resolve_wildcard_gets_latest() {
         lockfile
     );
 }
+
+#[test]
+fn test_beru_resolve_rejects_invalid_version_constraint() {
+    let p = project("resolve-invalid-constraint")
+        .file(
+            "Beru.toml",
+            r#"
+            [package]
+            name = "resolve-invalid-constraint"
+            version = "0.1.0"
+
+            [dependencies]
+            test-lib = "not-a-version"
+            "#,
+        )
+        .build();
+
+    seed_index_recipe(&p, "test-lib", "1.0.0");
+    seed_index_recipe(&p, "test-lib", "2.0.0");
+
+    // Must fail loudly instead of silently resolving to latest (2.0.0)
+    p.beru("resolve")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid").or(predicate::str::contains("parse")));
+}

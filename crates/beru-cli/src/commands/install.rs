@@ -58,21 +58,20 @@ pub fn exec_install(args: InstallArgs) -> Result<()> {
         project_dir.display()
     );
 
-    // Build project in release mode
-    let old_dir = std::env::current_dir()?;
-    std::env::set_current_dir(&project_dir)?;
-    let build_res = super::build::exec(super::build::BuildArgs {
-        profile: "release".to_string(),
-        target: None,
-        package: None,
-        deny_unsafe: false,
-        no_safety: false,
-        sanitize: false,
-    });
-    let _ = std::env::set_current_dir(old_dir);
-    build_res?;
+    // Build project in release mode without mutating process-global cwd
+    super::build::exec_in_dir(
+        &project_dir,
+        super::build::BuildArgs {
+            profile: "release".to_string(),
+            target: None,
+            package: None,
+            deny_unsafe: false,
+            no_safety: false,
+            sanitize: false,
+        },
+    )?;
 
-    let build_dir = project_dir.join("build");
+    let build_dir = super::build::project_build_dir(&project_dir, &manifest, "release", false);
     let built_exe = super::run::find_executable(&build_dir, &target_name)?;
 
     let cache = beru_core::cache::BeruCache::default_location()?;
@@ -107,10 +106,9 @@ pub fn exec_install(args: InstallArgs) -> Result<()> {
         dest_path.display()
     );
 
-    // Check if bin_dir is in PATH
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    let bin_dir_str = bin_dir.to_string_lossy();
-    if !path_var.contains(&*bin_dir_str) {
+    // Check if bin_dir is in PATH (exact entry match, not substring)
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    if !std::env::split_paths(&path_var).any(|p| p == bin_dir) {
         println!(
             "{} be sure to add `{}` to your PATH to run installed binaries.",
             style("warning:").yellow().bold(),

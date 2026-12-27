@@ -27,7 +27,11 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
         let path = entry.path();
         let file_name = entry.file_name();
 
-        if file_name == ".git" || file_name == "build" || file_name == ".beru" {
+        if file_name == ".git"
+            || file_name == "build"
+            || file_name == "_beru_build"
+            || file_name == ".beru"
+        {
             continue;
         }
 
@@ -63,6 +67,10 @@ pub fn exec(args: VendorArgs) -> Result<()> {
         beru_manifest::BeruManifest::from_dir(&project_dir).context("failed to parse Beru.toml")?;
     let lockfile =
         beru_manifest::BeruLock::from_dir(&project_dir).context("failed to parse Beru.lock")?;
+
+    if !beru_resolve::is_lockfile_consistent(&manifest, &lockfile) {
+        bail!("Beru.lock is inconsistent with Beru.toml. Run 'beru resolve' before vendoring.");
+    }
 
     if lockfile.packages.is_empty() {
         println!(
@@ -107,11 +115,12 @@ pub fn exec(args: VendorArgs) -> Result<()> {
 
         let opt_dep = manifest.dependencies.get(&pkg.name);
 
+        let exe_dir = beru_recipe::beru_exe_dir();
         let recipe = beru_recipe::resolve_recipe(
             &pkg.name,
             Some(&pkg.version),
             &project_dir,
-            None,
+            exe_dir.as_deref(),
             Some(&cache.recipes_dir()),
             Some(&cache.index_dir()),
         )?;

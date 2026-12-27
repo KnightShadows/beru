@@ -232,6 +232,7 @@ struct InvalidatedRecord {
 struct LocalVar {
     is_static: bool,
     is_pointer_or_ref: bool,
+    is_node_container: bool,
     depth: usize,
 }
 
@@ -257,7 +258,7 @@ impl ScopeTracker {
         self.borrows.retain(|_, v| v.depth < closing_depth);
         self.invalidated.retain(|_, v| v.depth < closing_depth);
         if closing_depth <= 1 {
-            // Leaving a top-level function: report unfreed non-escaping allocations.
+            // Leaving a top-level scope: report any remaining unfreed non-escaping allocations.
             let mut leaked: Vec<(String, AllocRecord)> = self
                 .allocs
                 .drain()
@@ -265,25 +266,7 @@ impl ScopeTracker {
                 .collect();
             leaked.sort_by_key(|(_, rec)| rec.line);
             for (var, rec) in leaked {
-                diagnostics.push(SafetyDiagnostic {
-                    code: "W0106",
-                    rule: "potential-leak",
-                    severity: SafetySeverity::Warning,
-                    message: format!("allocated pointer `{var}` may leak when function exits"),
-                    file: file.to_path_buf(),
-                    line: rec.line,
-                    column: rec.column,
-                    line_text: rec.line_text,
-                    span_len: var.len(),
-                    note: Some(
-                        "no matching `delete`, `free()`, `return`, or smart-pointer transfer was found in this function"
-                            .to_string(),
-                    ),
-                    help: Some(
-                        "wrap the allocation in `std::unique_ptr` / `std::vector`, or free it on every exit path"
-                            .to_string(),
-                    ),
-                });
+                diagnostics.push(make_leak_diagnostic(file, var, rec));
             }
             self.freed.clear();
             self.moved.clear();
@@ -291,7 +274,23 @@ impl ScopeTracker {
             self.borrows.clear();
             self.invalidated.clear();
         } else {
-            self.allocs.retain(|_, v| v.depth < closing_depth);
+            // Leaving an inner scope (including functions inside namespaces or `if`/`for` blocks):
+            // report allocations declared inside this scope that never escaped or got freed.
+            let mut leaked: Vec<(String, AllocRecord)> = Vec::new();
+            self.allocs.retain(|var, rec| {
+                if rec.depth >= closing_depth {
+                    if !rec.freed && !rec.escaped && !rec.suppressed_leak {
+                        leaked.push((var.clone(), rec.clone()));
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            leaked.sort_by_key(|(_, rec)| rec.line);
+            for (var, rec) in leaked {
+                diagnostics.push(make_leak_diagnostic(file, var, rec));
+            }
         }
         self.brace_depth = self.brace_depth.saturating_sub(1);
     }
@@ -318,10 +317,12 @@ pub fn analyze_cpp_source(
     let mut diagnostics = Vec::new();
     let mut tracker = ScopeTracker::default();
     let mut in_block_comment = false;
+    let mut raw_string_delim: Option<String> = None;
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
-        let sanitized = strip_comments_and_literals(raw_line, &mut in_block_comment);
+        let sanitized =
+            strip_comments_and_literals(raw_line, &mut in_block_comment, &mut raw_string_delim);
         let trimmed = sanitized.trim();
 
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -488,7 +489,8 @@ pub fn analyze_cpp_source(
             }
         }
 
-        // Track reassignment to non-alloc expression (e.g. `p = nullptr;`) as clearing freed/moved state.
+        // Track reassignment to non-alloc expression (e.g. `p = nullptr;`, `it = other;`)
+        // as clearing freed/moved/invalidated/alias state.
         if has_new_array.is_none()
             && has_new_scalar.is_none()
             && let Some(ref var) = assigned_var
@@ -497,6 +499,8 @@ pub fn analyze_cpp_source(
         {
             tracker.freed.remove(var);
             tracker.moved.remove(var);
+            tracker.invalidated.remove(var);
+            tracker.aliases.remove(var);
             if trimmed.contains("nullptr") || trimmed.contains("NULL") {
                 tracker.allocs.remove(var);
             }
@@ -918,22 +922,32 @@ pub fn analyze_cpp_source(
 
         // Track mutations that can invalidate iterators/pointers/references into containers.
         if let Some((container, mutation)) = find_container_mutation(&sanitized) {
-            let mut newly_invalidated = Vec::new();
-            for (borrow_var, b) in &tracker.borrows {
-                if b.container == container {
-                    newly_invalidated.push(borrow_var.clone());
+            let is_node_container = tracker
+                .locals
+                .get(&container)
+                .is_some_and(|l| l.is_node_container);
+            // Node-based containers (`std::list`, `std::map`, `std::set`, ...) keep existing
+            // iterators/references valid on `push_back`/`emplace_back`/`reserve`.
+            let invalidates_existing =
+                !is_node_container || matches!(mutation, "clear" | "erase" | "resize" | "pop_back");
+            if invalidates_existing {
+                let mut newly_invalidated = Vec::new();
+                for (borrow_var, b) in &tracker.borrows {
+                    if b.container == container {
+                        newly_invalidated.push(borrow_var.clone());
+                    }
                 }
-            }
-            for borrow_var in newly_invalidated {
-                tracker.invalidated.insert(
-                    borrow_var,
-                    InvalidatedRecord {
-                        container: container.clone(),
-                        mutation,
-                        line: line_no,
-                        depth: tracker.brace_depth,
-                    },
-                );
+                for borrow_var in newly_invalidated {
+                    tracker.invalidated.insert(
+                        borrow_var,
+                        InvalidatedRecord {
+                            container: container.clone(),
+                            mutation,
+                            line: line_no,
+                            depth: tracker.brace_depth,
+                        },
+                    );
+                }
             }
         }
 
@@ -996,14 +1010,58 @@ fn alloc_mismatch_message(alloc: AllocKind, free: FreeKind) -> Option<&'static s
     }
 }
 
+fn make_leak_diagnostic(file: &Path, var: String, rec: AllocRecord) -> SafetyDiagnostic {
+    SafetyDiagnostic {
+        code: "W0106",
+        rule: "potential-leak",
+        severity: SafetySeverity::Warning,
+        message: format!("allocated pointer `{var}` may leak when scope exits"),
+        file: file.to_path_buf(),
+        line: rec.line,
+        column: rec.column,
+        line_text: rec.line_text,
+        span_len: var.len(),
+        note: Some(
+            "no matching `delete`, `free()`, `return`, or smart-pointer transfer was found in this scope"
+                .to_string(),
+        ),
+        help: Some(
+            "wrap the allocation in `std::unique_ptr` / `std::vector`, or free it on every exit path"
+                .to_string(),
+        ),
+    }
+}
+
 /// Replace comments and string/character literals with spaces while preserving byte offsets
 /// and valid UTF-8 sequences outside comments/literals.
-fn strip_comments_and_literals(line: &str, in_block_comment: &mut bool) -> String {
+fn strip_comments_and_literals(
+    line: &str,
+    in_block_comment: &mut bool,
+    raw_string_delim: &mut Option<String>,
+) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
 
     while i < bytes.len() {
+        if let Some(delim) = raw_string_delim.as_deref() {
+            let close_pat = format!("){delim}\"");
+            if let Some(rel) = line[i..].find(&close_pat) {
+                let end = i + rel + close_pat.len();
+                for _ in i..end {
+                    out.push(' ');
+                }
+                i = end;
+                *raw_string_delim = None;
+            } else {
+                for _ in i..bytes.len() {
+                    out.push(' ');
+                }
+                break;
+            }
+            continue;
+        }
+
         if *in_block_comment {
             if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
                 out.push(' ');
@@ -1032,7 +1090,7 @@ fn strip_comments_and_literals(line: &str, in_block_comment: &mut bool) -> Strin
             continue;
         }
 
-        // Skip single-line C++ raw string literals like R"(...)" or R"delim(...)delim".
+        // Skip single-line and multi-line C++ raw string literals like R"(...)" or R"delim(...)delim".
         if bytes[i] == b'R'
             && i + 1 < bytes.len()
             && bytes[i + 1] == b'"'
@@ -1042,14 +1100,19 @@ fn strip_comments_and_literals(line: &str, in_block_comment: &mut bool) -> Strin
             let delim = &line[i + 2..i + 2 + open_paren_rel];
             let content_start = i + 2 + open_paren_rel + 1;
             let close_pat = format!("){delim}\"");
-            let end = line[content_start..]
-                .find(&close_pat)
-                .map(|rel| content_start + rel + close_pat.len())
-                .unwrap_or(bytes.len());
-            for _ in i..end {
-                out.push(' ');
+            if let Some(rel) = line[content_start..].find(&close_pat) {
+                let end = content_start + rel + close_pat.len();
+                for _ in i..end {
+                    out.push(' ');
+                }
+                i = end;
+            } else {
+                for _ in i..bytes.len() {
+                    out.push(' ');
+                }
+                *raw_string_delim = Some(delim.to_string());
+                break;
             }
-            i = end;
             continue;
         }
 
@@ -1151,6 +1214,11 @@ fn parse_assigned_ident(trimmed: &str) -> Option<String> {
         return None;
     }
     let lhs = trimmed[..eq_pos].trim();
+    // Ignore member/subscript assignments (`obj.p = ...`, `this->p = ...`, `arr[i] = ...`)
+    // so they are not misclassified as local variable declarations or leaks.
+    if lhs.contains('.') || lhs.contains("->") || lhs.contains('[') {
+        return None;
+    }
     lhs.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .rfind(|s| !s.is_empty())
         .map(str::to_string)
@@ -1232,8 +1300,17 @@ fn find_identifier_usage(line: &str, var: &str) -> Option<usize> {
         let right_ok = right_idx >= h.len() || !is_ident_byte(h[right_idx]);
         if left_ok && right_ok {
             let before = line[..pos].trim_end();
-            // Skip member/scope accesses like `obj.p`, `ptr->p`, or `ns::p`.
-            if !(before.ends_with('.') || before.ends_with("->") || before.ends_with("::")) {
+            // Skip member/scope accesses like `obj.p`, `ptr->p`, or `ns::p`,
+            // and unevaluated contexts like `sizeof(p)` or `decltype(p)`.
+            let in_unevaluated = before
+                .strip_suffix('(')
+                .map(str::trim_end)
+                .is_some_and(|b| b.ends_with("sizeof") || b.ends_with("decltype"));
+            if !(before.ends_with('.')
+                || before.ends_with("->")
+                || before.ends_with("::")
+                || in_unevaluated)
+            {
                 return Some(pos + 1);
             }
         }
@@ -1243,9 +1320,11 @@ fn find_identifier_usage(line: &str, var: &str) -> Option<usize> {
 }
 
 fn find_unsafe_c_func(line: &str) -> Option<(usize, &'static str, &'static str)> {
-    const RULES: [(&str, &str); 5] = [
+    const RULES: [(&str, &str); 7] = [
         ("strcpy", "`std::string` assignment or `strncpy`"),
         ("strcat", "`std::string::append` or `strncat`"),
+        ("wcscpy", "`std::wstring` assignment or `wcsncpy`"),
+        ("wcscat", "`std::wstring::append` or `wcsncat`"),
         ("sprintf", "`snprintf` or `std::format`"),
         ("vsprintf", "`vsnprintf`"),
         ("gets", "`std::getline` or `fgets`"),
@@ -1296,6 +1375,7 @@ fn parse_local_var_decl(trimmed: &str, depth: usize) -> Option<(String, LocalVar
         return None;
     }
     let is_pointer_or_ref = decl_part.contains('*') || decl_part.contains('&');
+    let is_node_container = is_node_based_container_decl(decl_part);
     let raw_name = tokens.last()?;
     let clean = raw_name
         .trim_start_matches(['*', '&'])
@@ -1311,9 +1391,21 @@ fn parse_local_var_decl(trimmed: &str, depth: usize) -> Option<(String, LocalVar
         LocalVar {
             is_static,
             is_pointer_or_ref,
+            is_node_container,
             depth,
         },
     ))
+}
+
+fn is_node_based_container_decl(decl_part: &str) -> bool {
+    const NODE_CONTAINERS: [&str; 6] =
+        ["list", "forward_list", "set", "map", "multiset", "multimap"];
+    NODE_CONTAINERS.iter().any(|c| {
+        find_word(decl_part, c).is_some_and(|pos| {
+            let before = decl_part[..pos].trim_end();
+            before.is_empty() || before.ends_with("std::") || before.ends_with("::")
+        })
+    })
 }
 
 fn find_dangling_return(line: &str, tracker: &ScopeTracker) -> Option<(usize, String)> {
@@ -1327,6 +1419,12 @@ fn find_dangling_return(line: &str, tracker: &ScopeTracker) -> Option<(usize, St
     let var = &rest[..ident_len];
     let local = tracker.locals.get(var)?;
     if local.is_static || local.is_pointer_or_ref {
+        return None;
+    }
+    // Also catch `return &local.field;` and `return &local[idx];` (not `return &local->field;`
+    // which could point into heap memory).
+    let tail = rest[ident_len..].trim_start();
+    if tail.starts_with("->") {
         return None;
     }
     Some((
@@ -1345,6 +1443,10 @@ fn find_uninitialized_pointer(trimmed: &str, sanitized: &str) -> Option<(usize, 
         || trimmed.starts_with("using ")
         || trimmed.starts_with("typedef ")
         || trimmed.starts_with("extern ")
+        || trimmed.starts_with("static ")
+        || trimmed.starts_with("thread_local ")
+        || trimmed.starts_with("inline ")
+        || trimmed.starts_with("constexpr ")
         || trimmed.starts_with("delete ")
     {
         return None;
@@ -1363,15 +1465,58 @@ fn find_uninitialized_pointer(trimmed: &str, sanitized: &str) -> Option<(usize, 
     ) {
         return None;
     }
-    let after_star = body[star_pos + 1..].trim_start_matches(['*', ' ']);
+    let after_raw = &body[star_pos + 1..];
+    let after_star = after_raw.trim_start_matches(['*', ' ']);
     if after_star.is_empty() || after_star.contains(' ') {
         return None;
     }
     if !after_star.bytes().all(is_ident_byte) || after_star.as_bytes()[0].is_ascii_digit() {
         return None;
     }
+    let star_adjacent_left = star_pos > 0 && !body.as_bytes()[star_pos - 1].is_ascii_whitespace();
+    let star_adjacent_right = after_raw
+        .as_bytes()
+        .first()
+        .is_some_and(|b| !b.is_ascii_whitespace());
+    if !star_adjacent_left && !star_adjacent_right && !is_plausible_cpp_type(lhs) {
+        return None;
+    }
     let col = sanitized.find(after_star).map(|p| p + 1).unwrap_or(1);
     Some((col, after_star.to_string()))
+}
+
+fn is_plausible_cpp_type(lhs: &str) -> bool {
+    if lhs.contains("::") || lhs.ends_with('>') {
+        return true;
+    }
+    let last = lhs.split_whitespace().last().unwrap_or("");
+    matches!(
+        last,
+        "void"
+            | "bool"
+            | "char"
+            | "wchar_t"
+            | "char8_t"
+            | "char16_t"
+            | "char32_t"
+            | "short"
+            | "int"
+            | "long"
+            | "float"
+            | "double"
+            | "signed"
+            | "unsigned"
+            | "const"
+            | "volatile"
+            | "auto"
+            | "size_t"
+            | "ssize_t"
+            | "ptrdiff_t"
+            | "intptr_t"
+            | "uintptr_t"
+    ) || (last.starts_with("int") && last.ends_with("_t"))
+        || (last.starts_with("uint") && last.ends_with("_t"))
+        || last.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 /// Format a [`SafetyReport`] into Rust-compiler-style diagnostics with
@@ -1606,14 +1751,19 @@ fn find_dangling_view_return(
         }
     }
 
-    // Pattern 2: `return std::string_view(local);` or `return std::span(local);`
+    // Pattern 2: `return std::string_view(local);`, `std::string_view{local};`, `std::span(local);`, `std::span{local};`
     for view_ty in ["string_view", "span"] {
         if let Some(vpos) = find_word(after, view_ty) {
             let rest = after[vpos + view_ty.len()..].trim_start();
-            if let Some(inner) = rest.strip_prefix('(')
-                && let Some(close) = inner.find(')')
-            {
-                let arg = inner[..close].trim();
+            let inner_and_close = if let Some(inner) = rest.strip_prefix('(') {
+                inner.find(')').map(|close| &inner[..close])
+            } else if let Some(inner) = rest.strip_prefix('{') {
+                inner.find('}').map(|close| &inner[..close])
+            } else {
+                None
+            };
+            if let Some(inner) = inner_and_close {
+                let arg = inner.trim();
                 if !arg.is_empty()
                     && arg.bytes().all(is_ident_byte)
                     && let Some(local) = tracker.locals.get(arg)
@@ -1641,6 +1791,20 @@ fn is_alloc_escape_line(line: &str, var: &str) -> bool {
         let after = trimmed[pos + "return".len()..].trim_start();
         if find_word(after, var).is_some() {
             return true;
+        }
+    }
+    // Ownership transfer into a member field or array slot: `this->m = p;`, `obj.m = p;`, `arr[i] = p;`.
+    if let Some(eq_pos) = trimmed.find('=') {
+        let prev = trimmed.as_bytes().get(eq_pos.wrapping_sub(1)).copied();
+        let next = trimmed.as_bytes().get(eq_pos + 1).copied();
+        if next != Some(b'=') && !matches!(prev, Some(b'!' | b'<' | b'>' | b'=')) {
+            let lhs = trimmed[..eq_pos].trim();
+            let rhs = trimmed[eq_pos + 1..].trim();
+            if (lhs.contains('.') || lhs.contains("->") || lhs.contains('['))
+                && find_word(rhs, var).is_some()
+            {
+                return true;
+            }
         }
     }
     for sink in [
@@ -1997,11 +2161,13 @@ fn fix_cpp_source(source: &str) -> (String, usize) {
     };
     let trailing_newline = source.ends_with('\n');
     let mut in_block_comment = false;
+    let mut raw_string_delim: Option<String> = None;
     let mut fixes = 0usize;
     let mut out_lines = Vec::new();
 
     for raw_line in source.lines() {
-        let sanitized = strip_comments_and_literals(raw_line, &mut in_block_comment);
+        let sanitized =
+            strip_comments_and_literals(raw_line, &mut in_block_comment, &mut raw_string_delim);
         let trimmed = sanitized.trim();
         let line_lower = raw_line.to_ascii_lowercase();
         let suppressed = line_lower.contains("beru-allow-unsafe")
@@ -2097,8 +2263,11 @@ fn find_container_borrow(line: &str) -> Option<(String, String)> {
     let rhs = trimmed[eq_pos + 1..].trim();
     let lhs_var = parse_assigned_ident(trimmed)?;
 
-    // Check `obj.begin()`, `obj.cbegin()`, `obj.end()`, `obj.data()`, `obj.front()`, `obj.back()`.
-    for method in ["begin", "cbegin", "end", "cend", "data", "front", "back"] {
+    // Check `obj.begin()`, `obj.cbegin()`, `obj.end()`, `obj.data()`, `obj.front()`, `obj.back()`,
+    // and idiomatic re-borrow `it = obj.erase(it);`.
+    for method in [
+        "begin", "cbegin", "end", "cend", "data", "front", "back", "erase",
+    ] {
         if let Some(pos) = find_word(rhs, method) {
             let before = rhs[..pos].trim_end();
             let after = rhs[pos + method.len()..].trim_start();
@@ -2485,6 +2654,107 @@ void spawn(int x) {
         assert!(
             rendered.contains("freed here"),
             "expected secondary span label `freed here` in:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn test_accuracy_eliminates_false_positives() {
+        let src = r#"
+void clean_cases(int a, int b) {
+    a * b;
+    static int* sp;
+    thread_local int* tlp;
+    const char* multiline = R"delim(
+        int* fake = new int(1);
+        delete fake;
+        strcpy(a, b);
+    )delim";
+    (void)multiline;
+    (void)sp;
+    (void)tlp;
+
+    int* p = new int(5); // beru-allow: W0101
+    delete p; // beru-allow: W0102
+    auto sz = sizeof(p);
+    (void)sz;
+
+    std::list<int> lst = {1, 2};
+    auto lit = lst.begin();
+    lst.push_back(3);
+    use(*lit);
+
+    std::vector<int> v = {1, 2, 3};
+    auto it = v.begin();
+    it = v.erase(it);
+    use(*it);
+}
+
+struct Holder {
+    int* member = nullptr;
+    void store() {
+        int* owned = new int(7); // beru-allow: W0101
+        this->member = owned;
+    }
+    void direct_assign(int* arr[]) {
+        arr[0] = new int(1); // beru-allow: W0101
+        this->member = new int(2); // beru-allow: W0101
+    }
+};
+"#;
+        let diags = analyze_cpp_source(
+            Path::new("src/accurate_clean.cpp"),
+            src,
+            &SafetyOptions::default(),
+        );
+        assert!(
+            diags.is_empty(),
+            "expected zero false positives, got:\n{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn test_accuracy_catches_new_true_positives() {
+        let src = r#"
+namespace app {
+void inner_leak(bool cond) {
+    if (cond) {
+        int* p = new int(42);
+    }
+}
+}
+int* dangling_field() {
+    Pair p;
+    return &p.first;
+}
+std::string_view dangling_braced_view() {
+    std::string s = "hello";
+    return std::string_view{s};
+}
+void wide_copy(wchar_t* dst, const wchar_t* src) {
+    wcscpy(dst, src);
+}
+"#;
+        let diags = analyze_cpp_source(
+            Path::new("src/accurate_bugs.cpp"),
+            src,
+            &SafetyOptions::default(),
+        );
+        let codes: Vec<&str> = diags.iter().map(|d| d.code).collect();
+        assert!(
+            codes.contains(&"W0106"),
+            "expected W0106 leak in namespace/if scope: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"E0104"),
+            "expected E0104 dangling field return: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"E0105"),
+            "expected E0105 braced string_view dangling return: {codes:?}"
+        );
+        assert!(
+            codes.contains(&"W0104"),
+            "expected W0104 wcscpy warning: {codes:?}"
         );
     }
 }

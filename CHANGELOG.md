@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.7] - 2026-12-27
+
+### 🛡️ Correctness, Cache Identity & Lockfile Reliability
+* **Verified Binary Cache Identity (`E010`/stale-cache audit fix)**: Added `compute_dep_build_key` (hashing package identity, checksum, profile, recipe build system/args/commands, sorted dependency names, and path dependency file contents) and `BeruCache::has_build_with_key` checking `.beru-meta.json`. Partial/interrupted installs and modified path dependencies can no longer be served as stale cache hits.
+* **Lockfile Consistency Validation**: Added `beru_resolve::is_lockfile_consistent` checking presence, matching `source_display()`, git commit SHA `rev` checksum match, version constraint satisfaction, and reachability (pruning removed deps). In `--offline` mode, `beru build` now rejects inconsistent lockfiles instead of silently proceeding.
+* **Strict Version Constraint Validation**: Added `try_version_req_to_range` so invalid constraints (`not-a-version`, `=abc`, `^xyz`, `~bad`, `>=nope`, `<nope`, empty compound segments, or extra segments like `1.2.3.4`) fail loudly instead of silently resolving to the latest version.
+* **Dependency Toolchain Propagation**: `build_dependency_cmake_with_jobs` now explicitly passes `-DCMAKE_CXX_COMPILER` from the detected compiler (respecting `CXX`) when no toolchain file or explicit compiler flag is provided.
+* **Content-Based Incremental Fingerprints**: `compute_project_fingerprint` now hashes file contents (not just size/mtime), appends cached dependency `.beru-meta.json` build keys in `beru build`, and `beru check` removes `.beru-fingerprint` before configuring so failed/completed syntax-only checks never leave a stale `(fresh)` marker.
+* **Concurrent Cache Safety**: Dependency builds run in isolated `tempfile::Builder` build directories instead of shared `source_dir/_beru_build`; both dependency installs and tarball extractions stage into unique sibling `.staging-*` directories and publish atomically under per-destination locks.
+
+### 🧠 Memory Safety Analyzer Accuracy
+* **False Positives Fixed**: Added multi-line C++ raw string literal (`R"delim(...)delim"`) tracking, `sizeof`/`decltype` unevaluated operand skipping, `is_plausible_cpp_type` filtering to stop flagging `a * b;` as `W0105`, zero-initialized storage exclusions (`static`/`thread_local`/`inline`/`constexpr`), member/subscript assignment filtering (`this->m = ...`, `arr[i] = ...`) with ownership escape detection, idiomatic `it = v.erase(it);` re-borrowing, and node-based container (`std::list`, `std::map`, `std::set`, etc.) iterator stability rules.
+* **New Bugs Caught**: Scoped `W0106` leak detection inside `namespace` functions and inner blocks, `E0104` dangling field/element returns (`&local.field`, `&local[idx]`), `E0105` braced-init dangling views (`std::string_view{s}`, `std::span{v}`), and `W0104` `wcscpy`/`wcscat`.
+
+### 🐛 CLI Bug Fixes
+* **`beru setup`**: Fixed Windows user `PATH` quoting/escaping, exact entry matching instead of substring `-notlike`, empty `PATH` leading semicolon, and `PSModulePath` isolation.
+* **`beru remove`**: Avoided creating empty `Beru.lock` when none existed and warned explicitly when lockfile refresh fails.
+* **`beru vendor`**: Validated lockfile consistency before vendoring, passed `beru_exe_dir` for bundled recipe lookup, and skipped `_beru_build`.
+* **`beru update`**: Reported all packages updated/added in `Beru.lock` instead of hiding non-target changes when passed `<pkg>`.
+* **`beru install`**: Replaced global `set_current_dir` with `exec_in_dir`, used `project_build_dir` (`build-sanitize/` support), and used exact `PATH` entry matching.
+* **`beru test`**: Used `project_build_dir` (`build-sanitize/` support) and fixed CMake multi-config casing (`RelWithDebInfo`, `MinSizeRel`).
+* **`beru add`**: Validated version constraints via `try_version_req_to_range` before modifying `Beru.toml`.
+* **`beru outdated`**: Reported `Unknown (not found in index)` instead of falsely claiming `Up to date` when version lookup fails.
+
 ## [0.6.6] - 2026-12-27
 
 ### 🐛 Bug Fixes

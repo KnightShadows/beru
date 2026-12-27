@@ -1,15 +1,140 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use console::style;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use beru_core::cache::BeruCache;
 use beru_manifest::{BeruLock, BeruManifest, Dependency, LockedPackage};
 use beru_recipe::{Recipe, beru_exe_dir, resolve_recipe};
 
+static INSTALL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static BUILD_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn install_lock(path: &Path) -> Arc<Mutex<()>> {
+    let map = INSTALL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+/// Compute a deterministic cache-identity key for a dependency build.
+///
+/// Includes lockfile metadata (name, version, source, checksum), profile, recipe build
+/// configuration, and (for path dependencies) sorted relative file paths + contents.
+pub fn compute_dep_build_key(
+    pkg: &LockedPackage,
+    opt_dep: Option<&Dependency>,
+    recipe: Option<&Recipe>,
+    project_dir: &Path,
+    profile: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"name:");
+    hasher.update(pkg.name.as_bytes());
+    hasher.update(b"\nversion:");
+    hasher.update(pkg.version.as_bytes());
+    hasher.update(b"\nsource:");
+    hasher.update(pkg.source.as_bytes());
+    hasher.update(b"\nchecksum:");
+    hasher.update(pkg.checksum.as_deref().unwrap_or("").as_bytes());
+    hasher.update(b"\nprofile:");
+    hasher.update(profile.as_bytes());
+    hasher.update(b"\n");
+
+    if let Some(r) = recipe {
+        hasher.update(b"build_system:");
+        hasher.update(r.build.system.as_bytes());
+        hasher.update(b"\n");
+        for arg in &r.build.cmake_args {
+            hasher.update(b"cmake_arg:");
+            hasher.update(arg.as_bytes());
+            hasher.update(b"\n");
+        }
+        for cmd in &r.build.commands {
+            hasher.update(b"cmd:");
+            hasher.update(cmd.as_bytes());
+            hasher.update(b"\n");
+        }
+    }
+
+    let mut sorted_deps = pkg.dependencies.clone();
+    sorted_deps.sort();
+    for dep_name in &sorted_deps {
+        hasher.update(b"dep:");
+        hasher.update(dep_name.as_bytes());
+        hasher.update(b"\n");
+    }
+
+    if let Some(Dependency::Path(p)) = opt_dep {
+        let dir = if p.path.is_absolute() {
+            p.path.clone()
+        } else {
+            project_dir.join(&p.path)
+        };
+        if dir.is_dir() {
+            let mut files = Vec::new();
+            collect_dep_source_files(&dir, 0, 8, &mut files);
+            files.sort();
+            for path in files {
+                let rel = path.strip_prefix(&dir).unwrap_or(&path);
+                hasher.update(b"path_file:");
+                hasher.update(rel.to_string_lossy().replace('\\', "/").as_bytes());
+                hasher.update(b":");
+                if let Ok(bytes) = std::fs::read(&path) {
+                    hasher.update((bytes.len() as u64).to_le_bytes());
+                    hasher.update(&bytes);
+                }
+                hasher.update(b"\n");
+            }
+        }
+    }
+
+    beru_core::fs::hex_encode(&hasher.finalize()[..16])
+}
+
+fn collect_dep_source_files(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > max_depth {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('.')
+                || matches!(
+                    name_str,
+                    "build" | "_beru_build" | "target" | "vendor" | "node_modules"
+                )
+            {
+                continue;
+            }
+            collect_dep_source_files(&path, depth + 1, max_depth, out);
+        } else if ft.is_file() {
+            out.push(path);
+        }
+    }
+}
+
 struct PackagePrep<'a> {
     pkg: &'a LockedPackage,
     opt_dep: Option<&'a Dependency>,
     install_prefix: PathBuf,
+    build_key: String,
     recipe: Option<(Recipe, PathBuf)>,
     is_cached: bool,
     vendored_dir: Option<PathBuf>,
@@ -44,7 +169,6 @@ pub fn prepare_locked_dependencies(
     for (idx, pkg) in lockfile.packages.iter().enumerate() {
         let opt_dep = manifest.dependencies.get(&pkg.name);
         let install_prefix = cache.build_dir(abi_hash, &pkg.name, &pkg.version);
-        let is_cached = cache.has_build(abi_hash, &pkg.name, &pkg.version);
         let recipe = find_dep_recipe_with_exe(
             &pkg.name,
             &pkg.version,
@@ -52,6 +176,14 @@ pub fn prepare_locked_dependencies(
             cache,
             exe_dir.as_deref(),
         )?;
+        let build_key = compute_dep_build_key(
+            pkg,
+            opt_dep,
+            recipe.as_ref().map(|(r, _)| r),
+            project_dir,
+            profile,
+        );
+        let is_cached = cache.has_build_with_key(abi_hash, &pkg.name, &pkg.version, &build_key);
 
         let vendored_dir = if is_cached {
             println!(
@@ -84,6 +216,7 @@ pub fn prepare_locked_dependencies(
             pkg,
             opt_dep,
             install_prefix,
+            build_key,
             recipe,
             is_cached,
             vendored_dir,
@@ -225,6 +358,9 @@ pub fn prepare_locked_dependencies(
             build_resolved_dep(
                 source_dir,
                 &p.install_prefix,
+                &p.pkg.name,
+                &p.pkg.version,
+                &p.build_key,
                 p.recipe.as_ref().map(|(r, _)| r),
                 profile,
                 None,
@@ -254,6 +390,9 @@ pub fn prepare_locked_dependencies(
                         let res = build_resolved_dep(
                             source_dir,
                             &p.install_prefix,
+                            &p.pkg.name,
+                            &p.pkg.version,
+                            &p.build_key,
                             p.recipe.as_ref().map(|(r, _)| r),
                             profile,
                             Some(per_dep_jobs),
@@ -325,40 +464,117 @@ fn find_dep_recipe_with_exe(
     Ok(recipe)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_resolved_dep(
     source_dir: &Path,
     install_prefix: &Path,
+    pkg_name: &str,
+    pkg_version: &str,
+    build_key: &str,
     recipe: Option<&Recipe>,
     profile: &str,
     jobs_override: Option<usize>,
 ) -> Result<()> {
-    std::fs::create_dir_all(install_prefix)?;
+    let lock = install_lock(install_prefix);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
-    if let Some(r) = recipe {
-        if r.build.system == "custom" {
-            crate::build_dependency_custom(source_dir, install_prefix, &r.build.commands)?;
+    // Re-check inside lock in case another worker just published the matching build.
+    if meta_matches_key(install_prefix, build_key) {
+        return Ok(());
+    }
+
+    let parent = install_prefix
+        .parent()
+        .context("dependency install prefix has no parent directory")?;
+    std::fs::create_dir_all(parent)?;
+
+    let seq = BUILD_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging_prefix = parent.join(format!(
+        ".staging-{pkg_name}-{pkg_version}-{}-{seq}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&staging_prefix)?;
+
+    let build_res = (|| -> Result<()> {
+        if let Some(r) = recipe {
+            if r.build.system == "custom" {
+                crate::build_dependency_custom(source_dir, &staging_prefix, &r.build.commands)?;
+            } else {
+                crate::build_dependency_cmake_with_jobs(
+                    source_dir,
+                    &staging_prefix,
+                    &r.build.cmake_args,
+                    None,
+                    profile,
+                    jobs_override,
+                )?;
+            }
         } else {
             crate::build_dependency_cmake_with_jobs(
                 source_dir,
-                install_prefix,
-                &r.build.cmake_args,
+                &staging_prefix,
+                &[],
                 None,
                 profile,
                 jobs_override,
             )?;
         }
-    } else {
-        crate::build_dependency_cmake_with_jobs(
-            source_dir,
-            install_prefix,
-            &[],
-            None,
-            profile,
-            jobs_override,
-        )?;
+
+        // Write completion and identity marker last so partial installs are never cache hits.
+        let meta = format!(
+            "{{\"package\":\"{}\",\"version\":\"{}\",\"build_key\":\"{}\"}}\n",
+            pkg_name, pkg_version, build_key
+        );
+        std::fs::write(staging_prefix.join(".beru-meta.json"), meta)?;
+
+        // Atomically replace any stale/partial install_prefix.
+        if install_prefix.exists() {
+            if meta_matches_key(install_prefix, build_key) {
+                let _ = std::fs::remove_dir_all(&staging_prefix);
+                return Ok(());
+            }
+            let backup = parent.join(format!(
+                ".old-{pkg_name}-{pkg_version}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::rename(install_prefix, &backup);
+            let rename_res = std::fs::rename(&staging_prefix, install_prefix);
+            let _ = std::fs::remove_dir_all(&backup);
+            rename_res.with_context(|| {
+                format!(
+                    "failed to publish built dependency into {}",
+                    install_prefix.display()
+                )
+            })?;
+        } else if let Err(e) = std::fs::rename(&staging_prefix, install_prefix) {
+            if meta_matches_key(install_prefix, build_key) {
+                let _ = std::fs::remove_dir_all(&staging_prefix);
+            } else {
+                return Err(e).with_context(|| {
+                    format!(
+                        "failed to publish built dependency into {}",
+                        install_prefix.display()
+                    )
+                });
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = build_res {
+        let _ = std::fs::remove_dir_all(&staging_prefix);
+        return Err(e);
     }
 
     Ok(())
+}
+
+fn meta_matches_key(prefix: &Path, expected_key: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(prefix.join(".beru-meta.json")) else {
+        return false;
+    };
+    content.contains(&format!("\"build_key\":\"{expected_key}\""))
+        || content.contains(&format!("\"build_key\": \"{expected_key}\""))
 }
 
 /// Resolve a single dependency: find its source, build it, cache the result.
@@ -375,7 +591,17 @@ pub fn resolve_and_build_locked_dep(
     let version = &pkg.version;
     let install_prefix = cache.build_dir(abi_hash, name, version);
 
-    if cache.has_build(abi_hash, name, version) {
+    let exe_dir = beru_exe_dir();
+    let recipe = find_dep_recipe_with_exe(name, version, project_dir, cache, exe_dir.as_deref())?;
+    let build_key = compute_dep_build_key(
+        pkg,
+        opt_dep,
+        recipe.as_ref().map(|(r, _)| r),
+        project_dir,
+        profile,
+    );
+
+    if cache.has_build_with_key(abi_hash, name, version, &build_key) {
         println!(
             "  {} {} ({}) — cached",
             style("Using").blue().bold(),
@@ -392,8 +618,6 @@ pub fn resolve_and_build_locked_dep(
         pkg.source,
     );
 
-    let exe_dir = beru_exe_dir();
-    let recipe = find_dep_recipe_with_exe(name, version, project_dir, cache, exe_dir.as_deref())?;
     let vendored_dir = project_dir.join("vendor").join(format!("{name}-{version}"));
 
     let source_dir = if vendored_dir.exists() {
@@ -420,6 +644,9 @@ pub fn resolve_and_build_locked_dep(
     build_resolved_dep(
         &source_dir,
         &install_prefix,
+        name,
+        version,
+        &build_key,
         recipe.as_ref().map(|(r, _)| r),
         profile,
         None,
@@ -587,12 +814,8 @@ include-dirs = ["include"]
         cache.ensure_dirs().unwrap();
 
         let abi_hash = "abi123";
-        for (pkg, ver) in [("alpha", "1.0.0"), ("beta", "2.0.0")] {
-            let prefix = cache.build_dir(abi_hash, pkg, ver);
-            fs::create_dir_all(prefix.join("include").join(pkg)).unwrap();
-            fs::write(prefix.join("include").join(pkg).join("h.hpp"), "// hdr").unwrap();
-        }
-
+        let manifest =
+            BeruManifest::parse_toml("[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
         let lock = BeruLock {
             version: 1,
             packages: vec![
@@ -613,8 +836,24 @@ include-dirs = ["include"]
             ],
         };
 
-        let manifest =
-            BeruManifest::parse_toml("[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+        for pkg in &lock.packages {
+            let prefix = cache.build_dir(abi_hash, &pkg.name, &pkg.version);
+            fs::create_dir_all(prefix.join("include").join(&pkg.name)).unwrap();
+            fs::write(
+                prefix.join("include").join(&pkg.name).join("h.hpp"),
+                "// hdr",
+            )
+            .unwrap();
+            let key = compute_dep_build_key(pkg, None, None, &project_dir, "debug");
+            fs::write(
+                prefix.join(".beru-meta.json"),
+                format!(
+                    "{{\"package\":\"{}\",\"version\":\"{}\",\"build_key\":\"{}\"}}\n",
+                    pkg.name, pkg.version, key
+                ),
+            )
+            .unwrap();
+        }
 
         let (prefixes, deps) =
             prepare_locked_dependencies(&lock, &manifest, &cache, abi_hash, &project_dir, "debug")
@@ -624,5 +863,91 @@ include-dirs = ["include"]
         assert_eq!(deps.len(), 2);
         assert!(prefixes[0].ends_with("alpha-1.0.0"));
         assert!(prefixes[1].ends_with("beta-2.0.0"));
+    }
+
+    #[test]
+    fn test_dep_build_key_changes_with_recipe_args_and_deps() {
+        let temp = tempfile::tempdir().unwrap();
+        let pkg1 = LockedPackage {
+            name: "alpha".to_string(),
+            version: "1.0.0".to_string(),
+            source: "registry @ 1.0.0".to_string(),
+            checksum: Some("aaa".to_string()),
+            dependencies: vec!["base".to_string()],
+        };
+        let mut pkg2 = pkg1.clone();
+        pkg2.checksum = Some("bbb".to_string());
+
+        let mut pkg3 = pkg1.clone();
+        pkg3.dependencies.push("extra".to_string());
+
+        let k1 = compute_dep_build_key(&pkg1, None, None, temp.path(), "debug");
+        let k2 = compute_dep_build_key(&pkg2, None, None, temp.path(), "debug");
+        let k3 = compute_dep_build_key(&pkg3, None, None, temp.path(), "debug");
+        let k_rel = compute_dep_build_key(&pkg1, None, None, temp.path(), "release");
+
+        assert_ne!(k1, k2, "checksum change must invalidate build key");
+        assert_ne!(k1, k3, "dependency graph change must invalidate build key");
+        assert_ne!(k1, k_rel, "profile change must invalidate build key");
+    }
+
+    #[test]
+    fn test_concurrent_dep_builds_do_not_corrupt_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("hdr-dep");
+        fs::create_dir_all(src_dir.join("include")).unwrap();
+        fs::write(
+            src_dir.join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.20)\nproject(hdr-dep LANGUAGES NONE)\ninstall(DIRECTORY include/ DESTINATION include)\n",
+        )
+        .unwrap();
+        fs::write(src_dir.join("include/hdr.hpp"), "#pragma once\n").unwrap();
+
+        let cache = BeruCache::with_root(temp.path().join(".beru"));
+        cache.ensure_dirs().unwrap();
+        let install_prefix = cache.build_dir("abi-race", "hdr-dep", "1.0.0");
+
+        let results: Vec<Result<()>> = std::thread::scope(|s| {
+            (0..4)
+                .map(|_| {
+                    let src_dir = &src_dir;
+                    let install_prefix = &install_prefix;
+                    s.spawn(move || {
+                        build_resolved_dep(
+                            src_dir,
+                            install_prefix,
+                            "hdr-dep",
+                            "1.0.0",
+                            "race-key-1",
+                            None,
+                            "debug",
+                            Some(1),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().expect("worker panicked"))
+                .collect()
+        });
+
+        for r in results {
+            assert!(r.is_ok(), "concurrent build failed: {r:?}");
+        }
+        assert!(cache.has_build_with_key("abi-race", "hdr-dep", "1.0.0", "race-key-1"));
+        assert!(install_prefix.join("include/hdr.hpp").exists());
+        assert!(!src_dir.join("_beru_build").exists());
+
+        // No leftover staging/old directories
+        let parent = install_prefix.parent().unwrap();
+        let leftovers: Vec<_> = fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(".staging-") || n.starts_with(".old-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp dirs: {leftovers:?}");
     }
 }

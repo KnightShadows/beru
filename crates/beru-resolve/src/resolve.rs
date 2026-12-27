@@ -63,7 +63,13 @@ pub fn resolve_graph(
     let mut root_deps = Vec::new();
     for (name, dep) in &manifest.dependencies {
         let range = match dep.version_string() {
-            Some(vs) => crate::version_req_to_range(vs),
+            Some(vs) => crate::try_version_req_to_range(vs).map_err(|e| {
+                anyhow::anyhow!(
+                    "Invalid version constraint for dependency '{}': {}",
+                    name,
+                    e
+                )
+            })?,
             None => pubgrub::Range::full(),
         };
         root_deps.push((name.clone(), range));
@@ -206,4 +212,147 @@ fn resolve_git_tag_to_sha(url: &str, tag: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("No sha found for tag {} at {}", tag, url))?;
 
     Ok(sha.to_string())
+}
+
+/// Check whether `lockfile` is consistent with `manifest`:
+/// - Every direct dependency in `manifest` exists in `lockfile`.
+/// - Its locked `source` matches the manifest's source declaration.
+/// - If the manifest specifies a version constraint, the locked version satisfies it.
+/// - Every package in `lockfile` is reachable from `manifest.dependencies` (no stale removed deps).
+pub fn is_lockfile_consistent(manifest: &BeruManifest, lockfile: &BeruLock) -> bool {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let pkg_map: HashMap<&str, &LockedPackage> = lockfile
+        .packages
+        .iter()
+        .map(|p| (p.name.as_str(), p))
+        .collect();
+
+    for (name, dep) in &manifest.dependencies {
+        let Some(locked) = pkg_map.get(name.as_str()) else {
+            return false;
+        };
+        if locked.source != dep.source_display() {
+            return false;
+        }
+        if let beru_manifest::Dependency::Git(g) = dep
+            && let Some(ref rev) = g.rev
+            && beru_recipe::is_git_commit_sha(rev)
+            && locked.checksum.as_deref() != Some(rev.as_str())
+        {
+            return false;
+        }
+        if let Some(vs) = dep.version_string() {
+            let Ok(range) = crate::try_version_req_to_range(vs) else {
+                return false;
+            };
+            let Ok(locked_ver) = crate::parse_version(&locked.version) else {
+                return false;
+            };
+            if !range.contains(&locked_ver) {
+                return false;
+            }
+        }
+    }
+
+    // Verify all locked packages are still reachable from the manifest's direct dependencies.
+    let mut reachable = HashSet::new();
+    let mut queue: VecDeque<&str> = manifest.dependencies.keys().map(|s| s.as_str()).collect();
+    while let Some(name) = queue.pop_front() {
+        if !reachable.insert(name) {
+            continue;
+        }
+        if let Some(pkg) = pkg_map.get(name) {
+            for child in &pkg.dependencies {
+                if !reachable.contains(child.as_str()) {
+                    queue.push_back(child.as_str());
+                }
+            }
+        }
+    }
+
+    lockfile
+        .packages
+        .iter()
+        .all(|p| reachable.contains(p.name.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_lockfile_consistent_detects_manifest_drift() {
+        let manifest = BeruManifest::parse_toml(
+            r#"
+            [package]
+            name = "app"
+            version = "0.1.0"
+
+            [dependencies]
+            fmt = "11.0.2"
+            "#,
+        )
+        .unwrap();
+
+        let valid_lock = BeruLock {
+            version: 1,
+            packages: vec![LockedPackage {
+                name: "fmt".to_string(),
+                version: "11.0.2".to_string(),
+                source: "registry @ 11.0.2".to_string(),
+                checksum: None,
+                dependencies: vec![],
+            }],
+        };
+        assert!(is_lockfile_consistent(&manifest, &valid_lock));
+
+        // Wrong locked version
+        let wrong_ver = BeruLock {
+            version: 1,
+            packages: vec![LockedPackage {
+                name: "fmt".to_string(),
+                version: "10.2.1".to_string(),
+                source: "registry @ 11.0.2".to_string(),
+                checksum: None,
+                dependencies: vec![],
+            }],
+        };
+        assert!(!is_lockfile_consistent(&manifest, &wrong_ver));
+
+        // Stale extra package left behind after removal
+        let extra_pkg = BeruLock {
+            version: 1,
+            packages: vec![
+                LockedPackage {
+                    name: "fmt".to_string(),
+                    version: "11.0.2".to_string(),
+                    source: "registry @ 11.0.2".to_string(),
+                    checksum: None,
+                    dependencies: vec![],
+                },
+                LockedPackage {
+                    name: "spdlog".to_string(),
+                    version: "1.14.1".to_string(),
+                    source: "registry @ 1.14.1".to_string(),
+                    checksum: None,
+                    dependencies: vec![],
+                },
+            ],
+        };
+        assert!(!is_lockfile_consistent(&manifest, &extra_pkg));
+
+        // Changed source (path instead of registry)
+        let wrong_source = BeruLock {
+            version: 1,
+            packages: vec![LockedPackage {
+                name: "fmt".to_string(),
+                version: "11.0.2".to_string(),
+                source: "path: ../fmt".to_string(),
+                checksum: None,
+                dependencies: vec![],
+            }],
+        };
+        assert!(!is_lockfile_consistent(&manifest, &wrong_source));
+    }
 }

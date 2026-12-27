@@ -778,16 +778,19 @@ fn add_beru_to_path() -> Result<()> {
 
     #[cfg(windows)]
     {
-        let bin_str = bin_dir.to_string_lossy().to_string();
+        let bin_str = bin_dir.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$current = [Environment]::GetEnvironmentVariable('PATH', 'User'); \
-             if ($current -notlike '*{0}*') {{ \
-                 [Environment]::SetEnvironmentVariable('PATH', \"$current;{0}\", 'User'); \
-             }}",
-            bin_str
+            "$target = '{bin_str}'; \
+             $current = [Environment]::GetEnvironmentVariable('PATH', 'User'); \
+             $entries = if ([string]::IsNullOrEmpty($current)) {{ @() }} else {{ $current.Split(';', [System.StringSplitOptions]::RemoveEmptyEntries) }}; \
+             if ($entries -notcontains $target) {{ \
+                 $updated = if ($entries.Count -eq 0) {{ $target }} else {{ ($entries + $target) -join ';' }}; \
+                 [Environment]::SetEnvironmentVariable('PATH', $updated, 'User'); \
+             }}"
         );
 
         let status = Command::new("powershell")
+            .env_remove("PSModulePath")
             .args(["-NoProfile", "-Command", &script])
             .status()
             .context("failed to update user PATH via PowerShell")?;

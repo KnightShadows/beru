@@ -95,7 +95,9 @@ pub fn exec(args: TestArgs) -> Result<()> {
 }
 
 fn run_tests_in_dir(dir: &Path, profile: &str, filter: Option<&str>) -> Result<()> {
-    let build_dir = dir.join("build");
+    let build_dir = beru_manifest::BeruManifest::from_dir(dir)
+        .map(|m| crate::commands::build::project_build_dir(dir, &m, profile, false))
+        .unwrap_or_else(|_| dir.join("build"));
     if !build_dir.exists() {
         bail!(
             "Build directory not found at '{}'. Build failed?",
@@ -120,14 +122,14 @@ fn run_tests_in_dir(dir: &Path, profile: &str, filter: Option<&str>) -> Result<(
     cmd.current_dir(&build_dir);
     cmd.arg("--output-on-failure");
 
-    let profile_capitalized = {
-        let mut chars = profile.chars();
-        match chars.next() {
-            None => String::new(),
-            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-        }
+    let cmake_config = match profile {
+        "debug" => "Debug",
+        "release" => "Release",
+        "relwithdebinfo" => "RelWithDebInfo",
+        "minsizerel" => "MinSizeRel",
+        other => other,
     };
-    cmd.arg("-C").arg(&profile_capitalized);
+    cmd.arg("-C").arg(cmake_config);
 
     if let Some(f) = filter {
         cmd.arg("-R").arg(f);

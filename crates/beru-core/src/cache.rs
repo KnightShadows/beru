@@ -81,6 +81,34 @@ impl BeruCache {
         dir.exists() && dir.join("include").exists()
     }
 
+    /// Path to the completion and cache-identity marker inside a built artifact directory.
+    pub fn build_meta_path(&self, abi_hash: &str, package: &str, version: &str) -> PathBuf {
+        self.build_dir(abi_hash, package, version)
+            .join(".beru-meta.json")
+    }
+
+    /// Check if a complete built artifact exists in the cache whose recorded
+    /// `build_key` matches `expected_key`.
+    ///
+    /// Partial/interrupted installs (missing `.beru-meta.json`) and stale builds
+    /// (mismatched `build_key`) return `false`.
+    pub fn has_build_with_key(
+        &self,
+        abi_hash: &str,
+        package: &str,
+        version: &str,
+        expected_key: &str,
+    ) -> bool {
+        let dir = self.build_dir(abi_hash, package, version);
+        let meta_path = dir.join(".beru-meta.json");
+        let Ok(content) = std::fs::read_to_string(meta_path) else {
+            return false;
+        };
+        let needle = format!("\"build_key\":\"{expected_key}\"");
+        let needle_spaced = format!("\"build_key\": \"{expected_key}\"");
+        content.contains(&needle) || content.contains(&needle_spaced)
+    }
+
     /// The `include/` directory for a cached build.
     pub fn build_include_dir(&self, abi_hash: &str, package: &str, version: &str) -> PathBuf {
         self.build_dir(abi_hash, package, version).join("include")
@@ -194,5 +222,26 @@ mod tests {
             cache.git_repo_dir("https://github.com/fmtlib/fmt"),
             PathBuf::from("/tmp/beru-test/cache/git/github.com-fmtlib-fmt")
         );
+    }
+
+    #[test]
+    fn test_has_build_with_key_rejects_partial_and_stale() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = BeruCache::with_root(temp.path().to_path_buf());
+        let prefix = cache.build_dir("abi1", "fmt", "11.0.2");
+        std::fs::create_dir_all(prefix.join("include")).unwrap();
+
+        // Directory with `include/` but no `.beru-meta.json` (interrupted install) is NOT a valid cache hit.
+        assert!(cache.has_build("abi1", "fmt", "11.0.2"));
+        assert!(!cache.has_build_with_key("abi1", "fmt", "11.0.2", "key-a"));
+
+        std::fs::write(
+            cache.build_meta_path("abi1", "fmt", "11.0.2"),
+            "{\"package\":\"fmt\",\"version\":\"11.0.2\",\"build_key\":\"key-a\"}\n",
+        )
+        .unwrap();
+
+        assert!(cache.has_build_with_key("abi1", "fmt", "11.0.2", "key-a"));
+        assert!(!cache.has_build_with_key("abi1", "fmt", "11.0.2", "key-b"));
     }
 }

@@ -275,7 +275,9 @@ impl<'a> DependencyProvider for BeruProvider<'a> {
 
         if let Some(r) = recipe {
             for (dep_name, dep_value) in &r.dependencies {
-                let range = parse_recipe_dep_range(dep_name, dep_value);
+                let range = parse_recipe_dep_range(dep_name, dep_value).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+                })?;
                 deps_map.insert(dep_name.clone(), range);
             }
             self.recipes_cache.borrow_mut().insert(key.clone(), r);
@@ -291,9 +293,10 @@ impl<'a> DependencyProvider for BeruProvider<'a> {
 pub fn parse_version_parts(s: &str) -> anyhow::Result<(u32, u32, u32)> {
     let clean = s.trim_start_matches('v');
     let parts: Vec<&str> = clean.split('.').collect();
-    let major: u32 = parts
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("missing major version in '{}'", s))?
+    if parts.is_empty() || parts.len() > 3 {
+        anyhow::bail!("invalid version format '{}'", s);
+    }
+    let major: u32 = parts[0]
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid major version in '{}'", s))?;
     let minor: u32 = parts
@@ -317,6 +320,9 @@ pub fn parse_version(s: &str) -> anyhow::Result<SemanticVersion> {
 
 /// Convert a version requirement string into a `pubgrub::Range<SemanticVersion>`.
 ///
+/// Returns an error if the constraint syntax or version number is invalid.
+/// Never silently falls back to `Range::full()`.
+///
 /// Beru defaults to **exact pin** semantics:
 /// - `"11.0.2"` or `"=11.0.2"` → `Range::singleton(11.0.2)` (exact pin)
 /// - `"*"` → `Range::full()` (any version)
@@ -326,104 +332,82 @@ pub fn parse_version(s: &str) -> anyhow::Result<SemanticVersion> {
 /// - `"~1.2.3"` → tilde range: `>=1.2.3, <1.3.0`
 /// - `">=1.2.3"` → `Range::higher_than(1.2.3)`
 /// - `">=1.0.0, <2.0.0"` → `Range::between(1.0.0, 2.0.0)`
-pub fn version_req_to_range(req: &str) -> pubgrub::Range<SemanticVersion> {
+pub fn try_version_req_to_range(req: &str) -> Result<pubgrub::Range<SemanticVersion>> {
     let req = req.trim();
 
     // Wildcard: any version
     if req == "*" || req.is_empty() {
-        return pubgrub::Range::full();
+        return Ok(pubgrub::Range::full());
     }
 
     // Compound: ">=X.Y.Z, <A.B.C"
     if req.contains(',') {
-        let parts: Vec<&str> = req.split(',').map(|s| s.trim()).collect();
         let mut range = pubgrub::Range::full();
-        for part in parts {
-            range = range.intersection(&version_req_to_range(part));
+        for part in req.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!(
+                    "invalid version requirement '{}': empty constraint segment",
+                    req
+                );
+            }
+            range = range.intersection(&try_version_req_to_range(trimmed)?);
         }
-        return range;
+        return Ok(range);
     }
 
     // Exact pin with "=" prefix
-    if let Some(rest) = req.strip_prefix("=") {
-        let rest = rest.trim();
-        if let Ok(v) = parse_version(rest) {
-            return pubgrub::Range::singleton(v);
-        }
-        warn!(
-            "Failed to parse version in '{}', falling back to full range",
-            req
-        );
-        return pubgrub::Range::full();
+    if let Some(rest) = req.strip_prefix('=') {
+        let v = parse_version(rest.trim())
+            .map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+        return Ok(pubgrub::Range::singleton(v));
     }
 
     // Caret range: "^X.Y.Z"
     if let Some(rest) = req.strip_prefix('^') {
-        let rest = rest.trim();
-        if let Ok((major, minor, patch)) = parse_version_parts(rest) {
-            let lower = SemanticVersion::new(major, minor, patch);
-            let upper = caret_upper_bound(major, minor, patch);
-            return pubgrub::Range::between(lower, upper);
-        }
-        warn!(
-            "Failed to parse version in '{}', falling back to full range",
-            req
-        );
-        return pubgrub::Range::full();
+        let (major, minor, patch) = parse_version_parts(rest.trim())
+            .map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+        let lower = SemanticVersion::new(major, minor, patch);
+        let upper = caret_upper_bound(major, minor, patch);
+        return Ok(pubgrub::Range::between(lower, upper));
     }
 
     // Tilde range: "~X.Y.Z" → >=X.Y.Z, <X.(Y+1).0
     if let Some(rest) = req.strip_prefix('~') {
-        let rest = rest.trim();
-        if let Ok((major, minor, patch)) = parse_version_parts(rest) {
-            let lower = SemanticVersion::new(major, minor, patch);
-            let upper = SemanticVersion::new(major, minor + 1, 0);
-            return pubgrub::Range::between(lower, upper);
-        }
-        warn!(
-            "Failed to parse version in '{}', falling back to full range",
-            req
-        );
-        return pubgrub::Range::full();
+        let (major, minor, patch) = parse_version_parts(rest.trim())
+            .map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+        let lower = SemanticVersion::new(major, minor, patch);
+        let upper = SemanticVersion::new(major, minor + 1, 0);
+        return Ok(pubgrub::Range::between(lower, upper));
     }
 
     // Greater-than-or-equal: ">=X.Y.Z"
     if let Some(rest) = req.strip_prefix(">=") {
-        let rest = rest.trim();
-        if let Ok(v) = parse_version(rest) {
-            return pubgrub::Range::higher_than(v);
-        }
-        warn!(
-            "Failed to parse version in '{}', falling back to full range",
-            req
-        );
-        return pubgrub::Range::full();
+        let v = parse_version(rest.trim())
+            .map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+        return Ok(pubgrub::Range::higher_than(v));
     }
 
     // Less-than: "<X.Y.Z" (used in compound expressions)
     if let Some(rest) = req.strip_prefix('<') {
-        let rest = rest.trim();
-        if let Ok(v) = parse_version(rest) {
-            return pubgrub::Range::strictly_lower_than(v);
-        }
-        warn!(
-            "Failed to parse version in '{}', falling back to full range",
-            req
-        );
-        return pubgrub::Range::full();
+        let v = parse_version(rest.trim())
+            .map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+        return Ok(pubgrub::Range::strictly_lower_than(v));
     }
 
     // Bare version string: exact pin (Beru default)
     // "11.0.2" → =11.0.2
-    if let Ok(v) = parse_version(req) {
-        return pubgrub::Range::singleton(v);
-    }
+    let v =
+        parse_version(req).map_err(|_| anyhow::anyhow!("invalid version requirement '{}'", req))?;
+    Ok(pubgrub::Range::singleton(v))
+}
 
-    warn!(
-        "Could not parse version requirement '{}', falling back to full range",
-        req
-    );
-    pubgrub::Range::full()
+/// Convert a version requirement string into a `pubgrub::Range<SemanticVersion>`.
+///
+/// Deprecated in favor of [`try_version_req_to_range`] which reports parse errors
+/// instead of returning an empty range.
+pub fn version_req_to_range(req: &str) -> pubgrub::Range<SemanticVersion> {
+    try_version_req_to_range(req).unwrap_or_else(|_| pubgrub::Range::empty())
 }
 
 /// Compute the upper bound for a caret range.
@@ -448,7 +432,10 @@ fn caret_upper_bound(major: u32, minor: u32, patch: u32) -> SemanticVersion {
 /// - A table with a version key: `fmt = { version = "11.0.2" }`
 ///
 /// Returns the parsed range, or `Range::full()` if no version is specified.
-fn parse_recipe_dep_range(dep_name: &str, value: &toml::Value) -> pubgrub::Range<SemanticVersion> {
+fn parse_recipe_dep_range(
+    dep_name: &str,
+    value: &toml::Value,
+) -> Result<pubgrub::Range<SemanticVersion>> {
     let version_str = match value {
         toml::Value::String(s) => Some(s.as_str()),
         toml::Value::Table(t) => t.get("version").and_then(|v| v.as_str()),
@@ -456,13 +443,19 @@ fn parse_recipe_dep_range(dep_name: &str, value: &toml::Value) -> pubgrub::Range
     };
 
     match version_str {
-        Some(vs) => version_req_to_range(vs),
+        Some(vs) => try_version_req_to_range(vs).map_err(|e| {
+            anyhow::anyhow!(
+                "invalid version constraint for recipe dependency '{}': {}",
+                dep_name,
+                e
+            )
+        }),
         None => {
             debug!(
                 "No version constraint for recipe dependency '{}', using full range",
                 dep_name
             );
-            pubgrub::Range::full()
+            Ok(pubgrub::Range::full())
         }
     }
 }
@@ -493,6 +486,7 @@ mod tests {
         assert!(parse_version("").is_err());
         assert!(parse_version("abc").is_err());
         assert!(parse_version("1.abc.3").is_err());
+        assert!(parse_version("1.2.3.4").is_err());
     }
 
     #[test]
@@ -575,7 +569,7 @@ mod tests {
     #[test]
     fn test_parse_recipe_dep_range_string() {
         let val = toml::Value::String("3.7.1".to_string());
-        let range = parse_recipe_dep_range("catch2", &val);
+        let range = parse_recipe_dep_range("catch2", &val).unwrap();
         assert!(range.contains(&SemanticVersion::new(3, 7, 1)));
         assert!(!range.contains(&SemanticVersion::new(3, 7, 2)));
     }
@@ -588,7 +582,7 @@ mod tests {
             toml::Value::String("^1.0.0".to_string()),
         );
         let val = toml::Value::Table(table);
-        let range = parse_recipe_dep_range("fmt", &val);
+        let range = parse_recipe_dep_range("fmt", &val).unwrap();
         assert!(range.contains(&SemanticVersion::new(1, 0, 0)));
         assert!(range.contains(&SemanticVersion::new(1, 9, 0)));
         assert!(!range.contains(&SemanticVersion::new(2, 0, 0)));
@@ -602,9 +596,27 @@ mod tests {
             toml::Value::String("https://example.com".to_string()),
         );
         let val = toml::Value::Table(table);
-        let range = parse_recipe_dep_range("other", &val);
+        let range = parse_recipe_dep_range("other", &val).unwrap();
         // No version key → full range
         assert!(range.contains(&SemanticVersion::new(0, 0, 0)));
         assert!(range.contains(&SemanticVersion::new(99, 99, 99)));
+    }
+
+    #[test]
+    fn test_try_version_req_to_range_rejects_invalid() {
+        for bad in [
+            "not-a-version",
+            "=abc",
+            "^xyz",
+            "~bad",
+            ">=nope",
+            "<nope",
+            ">=1.0.0, ",
+        ] {
+            assert!(
+                try_version_req_to_range(bad).is_err(),
+                "expected invalid version requirement '{bad}' to return Err"
+            );
+        }
     }
 }

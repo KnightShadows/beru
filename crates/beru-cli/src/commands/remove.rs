@@ -54,8 +54,10 @@ pub fn exec(args: RemoveArgs) -> Result<()> {
     );
 
     // Update Beru.lock to match updated dependencies
-    if let Ok(manifest) = beru_manifest::BeruManifest::from_dir(&project_dir) {
-        let lock_path = project_dir.join("Beru.lock");
+    let lock_path = project_dir.join("Beru.lock");
+    if lock_path.exists()
+        && let Ok(manifest) = beru_manifest::BeruManifest::from_dir(&project_dir)
+    {
         if manifest.dependencies.is_empty() {
             let empty_lock = beru_manifest::BeruLock {
                 version: 1,
@@ -64,16 +66,26 @@ pub fn exec(args: RemoveArgs) -> Result<()> {
             if let Ok(lock_str) = empty_lock.to_string() {
                 let _ = beru_core::fs::write_str_if_changed(&lock_path, &lock_str);
             }
-        } else if let Ok(cache) = beru_core::cache::BeruCache::default_location()
-            && let Ok(lock) = beru_resolve::resolve_graph(
+        } else if let Ok(cache) = beru_core::cache::BeruCache::default_location() {
+            match beru_resolve::resolve_graph(
                 &manifest,
                 &cache,
                 &project_dir,
                 std::env::current_exe().ok(),
-            )
-            && let Ok(lock_str) = lock.to_string()
-        {
-            let _ = beru_core::fs::write_str_if_changed(&lock_path, &lock_str);
+            ) {
+                Ok(lock) => {
+                    if let Ok(lock_str) = lock.to_string() {
+                        let _ = beru_core::fs::write_str_if_changed(&lock_path, &lock_str);
+                    }
+                }
+                Err(e) => {
+                    println!(
+                        "{} Removed '{}' from Beru.toml, but could not refresh Beru.lock: {e}\n  Run `beru resolve` to update Beru.lock.",
+                        style("Warning:").yellow().bold(),
+                        name
+                    );
+                }
+            }
         }
     }
 

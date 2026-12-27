@@ -52,12 +52,8 @@ pub fn exec(args: UpdateArgs) -> Result<()> {
     let new_lock = beru_resolve::resolve_graph(&manifest, &cache, &project_dir, beru_exe)?;
 
     let mut updated_any = false;
+    let mut target_updated = false;
     for pkg in &new_lock.packages {
-        if let Some(target) = &args.package
-            && &pkg.name != target
-        {
-            continue;
-        }
         let old_ver = old_versions.get(&pkg.name);
         match old_ver {
             Some(old) if old != &pkg.version => {
@@ -69,6 +65,9 @@ pub fn exec(args: UpdateArgs) -> Result<()> {
                     style(&pkg.version).green()
                 );
                 updated_any = true;
+                if args.package.as_deref() == Some(pkg.name.as_str()) {
+                    target_updated = true;
+                }
             }
             None => {
                 println!(
@@ -78,20 +77,23 @@ pub fn exec(args: UpdateArgs) -> Result<()> {
                     style(&pkg.version).green()
                 );
                 updated_any = true;
+                if args.package.as_deref() == Some(pkg.name.as_str()) {
+                    target_updated = true;
+                }
             }
             _ => {}
         }
     }
 
-    if !updated_any {
-        if let Some(target) = &args.package {
+    if let Some(target) = &args.package {
+        if !target_updated {
             println!(
                 "  {} is already at the latest compatible version.",
                 style(target).cyan()
             );
-        } else {
-            println!("  All dependencies are up to date.");
         }
+    } else if !updated_any {
+        println!("  All dependencies are up to date.");
     }
 
     beru_core::fs::write_str_if_changed(&lock_path, &new_lock.to_string()?)

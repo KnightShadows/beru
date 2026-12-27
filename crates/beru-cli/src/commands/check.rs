@@ -113,6 +113,10 @@ pub fn exec(args: CheckArgs) -> Result<()> {
         override_arg,
     ];
 
+    // Syntax-only checks mutate build/CMakeCache.txt with -fsyntax-only, so remove
+    // any previous build fingerprint *before* running check (even if check fails).
+    let _ = std::fs::remove_file(build_dir.join(".beru-fingerprint"));
+
     build_project(
         &project_dir,
         &build_dir,

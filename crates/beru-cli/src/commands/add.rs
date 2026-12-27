@@ -96,6 +96,9 @@ pub fn exec(args: AddArgs) -> Result<()> {
         );
     } else {
         let version = effective_version.unwrap_or_else(|| "*".to_string());
+        beru_resolve::try_version_req_to_range(&version).with_context(|| {
+            format!("invalid version constraint '{version}' for dependency '{name}'")
+        })?;
         deps.insert(&name, value(&version));
         println!(
             "{} dependency {} v{} to Beru.toml",
