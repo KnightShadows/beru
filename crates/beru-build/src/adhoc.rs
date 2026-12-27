@@ -35,9 +35,13 @@ pub fn build_adhoc(
     let lockfile =
         beru_resolve::resolve_graph(manifest, cache, project_dir, std::env::current_exe().ok())?;
 
+    let abi_hash = abi_profile.hash();
+    let (prefix_paths, cmake_deps) =
+        prepare_locked_dependencies(&lockfile, manifest, cache, &abi_hash, project_dir, profile)?;
+
     let mut hasher = Sha256::new();
     hasher.update(b"abi:");
-    hasher.update(abi_profile.hash().as_bytes());
+    hasher.update(abi_hash.as_bytes());
     hasher.update(b"\nsource:");
     hasher.update(entry_file_contents.as_bytes());
     hasher.update(b"\ndeps:");
@@ -45,6 +49,16 @@ pub fn build_adhoc(
         hasher.update(pkg.name.as_bytes());
         hasher.update(b"@");
         hasher.update(pkg.version.as_bytes());
+        hasher.update(b"|");
+        hasher.update(pkg.source.as_bytes());
+        hasher.update(b"|");
+        hasher.update(pkg.checksum.as_deref().unwrap_or("").as_bytes());
+        let meta_path = cache.build_meta_path(&abi_hash, &pkg.name, &pkg.version);
+        if let Ok(meta) = std::fs::read_to_string(meta_path) {
+            hasher.update(b"|");
+            hasher.update(meta.trim().as_bytes());
+        }
+        hasher.update(b"\n");
     }
     let hash = beru_core::fs::hex_encode(&hasher.finalize());
 
@@ -56,17 +70,15 @@ pub fn build_adhoc(
     } else {
         sanitized_name.to_string()
     });
+    let done_marker = build_dir.join(".beru-adhoc-done");
 
-    if binary_path.exists() {
+    if binary_path.exists() && done_marker.exists() {
         println!("  cache hit: {}", binary_path.display());
         return Ok(binary_path);
     }
 
-    let abi_hash = abi_profile.hash();
-    let (prefix_paths, cmake_deps) =
-        prepare_locked_dependencies(&lockfile, manifest, cache, &abi_hash, project_dir, profile)?;
-
     std::fs::create_dir_all(&build_dir)?;
+    let _ = std::fs::remove_file(&done_marker);
 
     let absolute_entry = entry_file
         .canonicalize()
@@ -102,6 +114,7 @@ pub fn build_adhoc(
     )?;
 
     build_project(&build_dir, &build_dir, &toolchain_file, profile, None, &[])?;
+    std::fs::write(&done_marker, "ok\n")?;
 
     println!("  binary: {}", binary_path.display());
     Ok(binary_path)

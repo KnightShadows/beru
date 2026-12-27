@@ -228,6 +228,11 @@ pub fn is_lockfile_consistent(manifest: &BeruManifest, lockfile: &BeruLock) -> b
         .map(|p| (p.name.as_str(), p))
         .collect();
 
+    // Reject duplicate package entries in Beru.lock.
+    if pkg_map.len() != lockfile.packages.len() {
+        return false;
+    }
+
     for (name, dep) in &manifest.dependencies {
         let Some(locked) = pkg_map.get(name.as_str()) else {
             return false;

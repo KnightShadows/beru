@@ -134,10 +134,15 @@ impl BeruCache {
         self.root.join("cache").join("git")
     }
 
-    /// Directory for a specific git clone, keyed by a sanitized URL.
+    /// Directory for a specific git clone, keyed by a sanitized URL plus a short
+    /// SHA-256 digest of the full URL to prevent collisions (e.g. `a-b/c` vs `a/b-c`).
     pub fn git_repo_dir(&self, url: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+
         let sanitized = sanitize_url(url);
-        self.git_dir().join(sanitized)
+        let digest = Sha256::digest(url.as_bytes());
+        let suffix = crate::fs::hex_encode(&digest[..6]);
+        self.git_dir().join(format!("{sanitized}-{suffix}"))
     }
 
     /// Directory for bundled/local recipes.
@@ -218,9 +223,18 @@ mod tests {
             cache.build_dir("deadbeef", "fmt", "11.0.2"),
             PathBuf::from("/tmp/beru-test/cache/builds/deadbeef/fmt-11.0.2")
         );
-        assert_eq!(
-            cache.git_repo_dir("https://github.com/fmtlib/fmt"),
-            PathBuf::from("/tmp/beru-test/cache/git/github.com-fmtlib-fmt")
+        let git_a = cache.git_repo_dir("https://github.com/a-b/c");
+        let git_b = cache.git_repo_dir("https://github.com/a/b-c");
+        assert_ne!(
+            git_a, git_b,
+            "distinct git URLs must not collide in the cache"
+        );
+        assert!(
+            git_a
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("github.com-a-b-c-")
         );
     }
 

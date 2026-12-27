@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.8] - 2026-12-27
+
+### 🐛 Bug Fixes
+* **Ad-Hoc Cache Identity & Completion Marker**: `build_adhoc` now prepares dependencies before computing the cache key, hashes each dependency's `source`, `checksum`, and `.beru-meta.json` build key, and requires a `.beru-adhoc-done` marker written after the build succeeds so modified dependencies or interrupted builds are never treated as cache hits.
+* **Collision-Free Git Cache Paths**: `BeruCache::git_repo_dir` now appends a short SHA-256 digest of the full URL (`{sanitized}-{hash12}`) so distinct URLs (e.g. `a-b/c` vs `a/b-c`) never collide in `~/.beru/cache/git/`.
+* **Duplicate Lockfile Entry Rejection**: `beru_resolve::is_lockfile_consistent` now rejects `Beru.lock` files containing duplicate package names.
+
 ## [0.6.7] - 2026-12-27
 
 ### 🛡️ Correctness, Cache Identity & Lockfile Reliability
