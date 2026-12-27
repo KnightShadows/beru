@@ -33,6 +33,7 @@ pub fn cmake_configure(
 
     let mut pass_toolchain_flag = toolchain_file.is_some();
     let cache_file = build_dir.join("CMakeCache.txt");
+    let mut is_fresh_configure = !cache_file.exists();
     if cache_file.exists() {
         if is_cmake_cache_valid(&cache_file, source_dir, toolchain_file) {
             pass_toolchain_flag = false;
@@ -42,6 +43,7 @@ pub fn cmake_configure(
             if cmake_files.exists() {
                 let _ = std::fs::remove_dir_all(&cmake_files);
             }
+            is_fresh_configure = true;
         }
     }
 
@@ -51,7 +53,7 @@ pub fn cmake_configure(
 
     let caller_set_generator = extra_args.iter().any(|a| a == "-G" || a.starts_with("-G"))
         || std::env::var_os("CMAKE_GENERATOR").is_some();
-    if pass_toolchain_flag && !caller_set_generator && should_auto_use_ninja() {
+    if is_fresh_configure && !caller_set_generator && should_auto_use_ninja() {
         cmd.arg("-G").arg("Ninja");
     }
 

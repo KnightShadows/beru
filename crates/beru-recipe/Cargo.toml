@@ -6,11 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 
 [dependencies]
-beru-manifest = { workspace = true }
 beru-core = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

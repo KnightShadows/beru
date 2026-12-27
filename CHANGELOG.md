@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.5] - 2026-12-27
+
+### 🐛 Bug Fixes & Maintenance
+* **Consistent CMake Ninja Auto-Selection**: Tracked fresh configure state separately from `pass_toolchain_flag` in `cmake_configure` so dependencies (`toolchain_file = None`) and root/ad-hoc projects always select the same generator/compiler on hosts with both MSVC and MinGW installed. Fixes `vendor` linking errors (`undefined reference`) and `fmt` flag mismatches (`/utf-8` passed to MinGW `c++.exe`) on Windows CI.
+* **Cargo Manifest Cleanup**: Removed unused workspace dependency `tokio`, redundant `homepage.workspace = true` fields across crates, unused `thiserror` in `beru-core`, unused `beru-manifest` in `beru-recipe`, and moved `tempfile` to `[dev-dependencies]` in `beru-core`.
+
 ## [0.6.4] - 2026-12-27
 
 ### 🚀 Performance, Cargo/Rust Parity & Tooling
