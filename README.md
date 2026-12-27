@@ -269,6 +269,43 @@ error[E0104]: cannot return reference to local variable `local`
 
 ---
 
+## ⚡ Benchmark & Hands-On Comparison
+
+Benchmarked by **Gemini (Antigravity)** and **Kimi** on identical copies of the `sundrift-core` C++17 project (`gcc 15.2.0`, Ninja, Debug, Windows 11, Intel Core i7-12700H).
+
+*(Note: `sundrift-core` had no external third-party dependencies in this test, so these numbers isolate **tool overhead + build speed** rather than registry download/compile time.)*
+
+| Metric | **Beru `0.6.8`** | **vcpkg** (`2026-11-30`) | **Conan `2.36.0`** |
+| :--- | :---: | :---: | :---: |
+| **Install time** | Already installed | 32.7 s | 41.8 s *(venv)* |
+| **Disk footprint** | **7.8 MB** | 36.7 MB | 23.7 MB *(venv)* |
+| **CLI startup** (`--version`) | 31.8 ms | **28.8 ms** | 832.3 ms *(Python)* |
+| **Clean build** (toolchain + configure + compile + link) | **2,341.9 ms** *(3-trial avg)* | 2,852.0 ms | 3,189.7 ms *(incl. `conan install`)* |
+| **No-op rebuild** (nothing changed) | **22.5 ms** *(3-trial avg)* | 94.8 ms | 69.4 ms |
+| **Built-in memory safety audit** | **26.3 ms** (`0` issues) | None | None |
+| **Run binary** | 123.3 ms | 125.4 ms | **87.8 ms** |
+
+### Quick Side-by-Side Feel
+
+| | **Beru `0.6.8`** | **vcpkg** (`2026-11-30`) | **Conan `2.36.0`** |
+| :--- | :--- | :--- | :--- |
+| **Setup & DX** | ⭐⭐⭐⭐⭐ Effortless | ⭐⭐⭐⭐ Simple | ⭐⭐⭐ Verbose |
+| **Speed & Weight** | ⭐⭐⭐⭐⭐ Fastest & tiniest | ⭐⭐⭐⭐ Fast CLI | ⭐⭐⭐ Heavy (Python) |
+| **Built-in Extras** | ⭐⭐⭐⭐⭐ `beru audit` + `run` | ⭐⭐⭐ Minimalist | ⭐⭐⭐⭐ Profiles & presets |
+| **Library Ecosystem** | ⭐⭐ Young | ⭐⭐⭐⭐⭐ Massive | ⭐⭐⭐⭐⭐ Massive |
+
+### Hands-On Takeaways
+* **Beru (`0.6.8`) — *Felt like Cargo for C++*:** Fast, minimal, single `7.8 MB` binary with zero Python overhead (26× faster CLI startup than Conan). Instant `.beru-fingerprint` no-op rebuilds (**22.5 ms** — ~3× faster than Conan/CMake and ~4× faster than vcpkg/CMake), fastest clean build (**2.34 s**), and built-in Rust-style memory safety diagnostics (`W0101`/`W0102`) right in the build flow.
+  * *Current trade-offs:* Extra CMake targets still require raw `cmake --build`, strict hyphen-only package naming, and a young registry compared to vcpkg/Conan.
+* **vcpkg (`2026-11-30`) — *The dependable industry tank*:** Predictable and rock-solid with a fast native CLI (**28.8 ms**) and a massive catalog of battle-tested libraries. Still CMake-first (no `new`, `run`, or built-in safety audit) with a slower clean/no-op loop (2.85 s / 94.8 ms).
+* **Conan (`2.36.0`) — *The configurable power tool*:** Strong compiler auto-detection and unmatched flexibility for complex dependency graphs, profiles, and enterprise binary caching. Heaviest day-to-day loop due to **832.3 ms** Python CLI startup, extra ceremony, and the slowest clean build (**3.19 s**).
+
+### Bottom Line
+* **Use Beru** when you want speed, tiny footprint, zero-boilerplate C++17/20 projects, and built-in safety audits.
+* **Use vcpkg or Conan** when your project depends on a large catalog of third-party C++ libraries or mature cross-platform CI pipelines.
+
+---
+
 ## 📖 The Beru Book (Documentation)
 
 Comprehensive documentation is available in the **[docs/](docs/Home.md)** directory:
