@@ -285,6 +285,27 @@ Benchmarked by **Gemini (Antigravity)** and **Kimi** on identical copies of the 
 | **Built-in memory safety audit** | **26.3 ms** (`0` issues) | None | None |
 | **Run binary** | 123.3 ms | 125.4 ms | **87.8 ms** |
 
+### 2. Production Project Benchmark (with Real Dependencies)
+
+To measure real dependency resolution, caching, and builds beyond tool overhead, we built **`metrics-aggregator`** — a production-style C++17 telemetry service CLI with two external dependencies: **`fmt 11.0.2`** (compiled library) and **`nlohmann_json 3.11.3`** (header-only).
+
+**What the test project includes:**
+* `include/metrics/event.hpp` — Strongly typed `TelemetryEvent` model with JSON deserialization and validation (`std::optional`).
+* `include/metrics/aggregator.hpp` — Thread-safe `MetricsAggregator` API (`std::mutex`, `std::unordered_map`, RAII — zero raw `new`/`delete`).
+* `src/aggregator.cpp` — Streaming batch ingestion plus per-service latency stats (min, avg, p95, max) and error-rate calculation.
+* `src/main.cpp` — Parses a JSON event batch, aggregates metrics, prints a formatted report table with `fmt::print`, and outputs JSON summary counts.
+
+All three tools ran with **isolated empty caches**, **identical source code**, **`g++ 15.2.0`**, **Ninja**, and **Debug** on Windows 11, producing byte-identical runtime output (`accepted=9 rejected=1 services=3`).
+
+| Metric | **Beru `0.6.8`** | **vcpkg** (`2026-11-30`) | **Conan `2.36.0`** |
+| :--- | :---: | :---: | :---: |
+| **Cold build** *(empty cache: fetch + build deps + app)* | 100.7 s *(100,681.4 ms)* | 89.6 s *(89,575.6 ms)* | **46.3 s** *(46,332.3 ms)* |
+| **Warm clean build** *(cached deps, `build/` deleted, 3-trial avg)* | **4.95 s** *(4,950.5 ms)* | 13.00 s *(12,998.0 ms)* | 5.98 s *(5,976.4 ms)* |
+| **No-op rebuild** *(nothing changed, 3-trial avg)* | **22.5 ms** | 64.3 ms | 58.7 ms |
+| **Built-in memory safety audit** *(3-trial avg)* | **17.1 ms** (`0` issues) | None | None |
+
+> **Honest takeaway:** **Conan** wins cold builds (`46.3 s`) by downloading prebuilt `nlohmann_json` and a smaller archive for `fmt` instead of cloning full git repos. Once dependencies are cached, **Beru** wins day-to-day iteration with the fastest warm clean build (**4.95 s**), fastest no-op rebuild (**22.5 ms**), and built-in `beru audit` (**17.1 ms**).
+
 ### Quick Side-by-Side Feel
 
 | | **Beru `0.6.8`** | **vcpkg** (`2026-11-30`) | **Conan `2.36.0`** |
