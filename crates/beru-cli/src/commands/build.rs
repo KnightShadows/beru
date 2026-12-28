@@ -4,9 +4,7 @@ use console::style;
 use std::path::Path;
 use tracing::{debug, info};
 
-use beru_build::{
-    build_project, generate_toolchain_cmake_with_config, prepare_locked_dependencies,
-};
+use beru_build::{generate_toolchain_cmake_with_config, prepare_locked_dependencies};
 use beru_core::cache::BeruCache;
 use beru_core::toolchain;
 use beru_manifest::BeruManifest;
@@ -161,14 +159,17 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
 
     let build_dir = project_build_dir(project_dir, &manifest, &args.profile, args.sanitize);
     let fingerprint_path = build_dir.join(".beru-fingerprint");
+    let deps_fingerprint_path = build_dir.join(".beru-deps-fingerprint");
     let mut fingerprint = beru_build::compute_project_fingerprint(
         project_dir,
         &toolchain_path,
         &args.profile,
         Some(resolved_target_name.as_str()),
     );
+    let mut deps_fingerprint = String::new();
     // Include cached dependency `.beru-meta.json` build keys so rebuilding a
-    // dependency (e.g. a modified path dependency) always invalidates `(fresh)`.
+    // dependency (e.g. a modified path dependency) always invalidates `(fresh)`
+    // and forces recompilation even when filesystem timestamps match.
     if let Ok(lock) = beru_manifest::BeruLock::from_dir(project_dir)
         && let Ok(abi) = toolchain::build_abi_profile(
             &manifest.package.cxx_std,
@@ -181,12 +182,19 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         for pkg in &lock.packages {
             let meta_path = cache.build_meta_path(&abi_hash, &pkg.name, &pkg.version);
             if let Ok(meta) = std::fs::read_to_string(meta_path) {
+                let meta_trimmed = meta.trim();
+                deps_fingerprint.push_str(meta_trimmed);
+                deps_fingerprint.push('\n');
                 fingerprint.push(':');
-                fingerprint.push_str(meta.trim());
+                fingerprint.push_str(meta_trimmed);
             }
         }
     }
-    let is_fresh = build_dir.join("CMakeCache.txt").exists()
+    let deps_changed = deps_fingerprint_path.exists()
+        && std::fs::read_to_string(&deps_fingerprint_path)
+            .is_ok_and(|stored| stored.trim() != deps_fingerprint.trim());
+    let is_fresh = !deps_changed
+        && build_dir.join("CMakeCache.txt").exists()
         && std::fs::read_to_string(&fingerprint_path)
             .is_ok_and(|stored| stored.trim() == fingerprint);
 
@@ -200,15 +208,17 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
     }
 
     println!("{} project...", style("Compiling").green().bold(),);
-    build_project(
+    beru_build::build_project_with_clean(
         project_dir,
         &build_dir,
         &toolchain_path,
         &args.profile,
         Some(resolved_target_name.as_str()),
         &[],
+        deps_changed,
     )?;
     let _ = beru_core::fs::write_str_if_changed(&fingerprint_path, &fingerprint);
+    let _ = beru_core::fs::write_str_if_changed(&deps_fingerprint_path, &deps_fingerprint);
 
     println!(
         "  {} {} built successfully",

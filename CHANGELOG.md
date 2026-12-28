@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.10] - 2026-12-28
+
+### 🐛 Bug Fixes & Maintenance
+* **Dependency-Change Rebuild Guarantee**: Added `build_project_with_clean(..., clean_first)` and tracked `.beru-deps-fingerprint` in `beru build`. Normal source edits stay incremental, while rebuilt/replaced dependencies pass `--clean-first` to `cmake --build` so Ninja/Make/MSBuild never skip recompilation on same-second filesystem timestamps (fixes macOS CI failure in `test_path_dependency_change_invalidates_cached_build`).
+* **Cargo Manifest Warning Cleanup**: Removed unused `workspace.package.homepage` in `Cargo.toml`, removed unused `thiserror` in `beru-recipe`, and moved `tempfile` to `[dev-dependencies]` in `beru-recipe`.
+
 ## [0.6.9] - 2026-12-27
 
 ### 🛡️ Memory Safety Guard Enhancements
