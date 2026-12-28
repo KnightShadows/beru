@@ -271,7 +271,7 @@ error[E0104]: cannot return reference to local variable `local`
 
 ## ⚡ Benchmark & Hands-On Comparison
 
-Benchmarked by **Gemini (Antigravity)** and **Kimi** on identical copies of the `sundrift-core` C++17 project (`gcc 15.2.0`, Ninja, Debug, Windows 11, Intel Core i7-12700H).
+Benchmarked by **Claude code** and **Kimi** on identical copies of the `sundrift-core` C++17 project (`gcc 15.2.0`, Ninja, Debug, Windows 11, Intel Core i7-12700H).
 
 *(Note: `sundrift-core` had no external third-party dependencies in this test, so these numbers isolate **tool overhead + build speed** rather than registry download/compile time.)*
 
