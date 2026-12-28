@@ -94,12 +94,26 @@ pub fn cmake_build_with_jobs(
     build_type: Option<&str>,
     jobs_override: Option<usize>,
 ) -> Result<()> {
+    cmake_build_inner(build_dir, target, build_type, jobs_override, false)
+}
+
+fn cmake_build_inner(
+    build_dir: &Path,
+    target: Option<&str>,
+    build_type: Option<&str>,
+    jobs_override: Option<usize>,
+    clean_first: bool,
+) -> Result<()> {
     let cmake = cached_cmake_path()?;
 
     info!("building: cmake --build {}", build_dir.display());
 
     let mut cmd = Command::new(&cmake);
     cmd.arg("--build").arg(build_dir);
+
+    if clean_first {
+        cmd.arg("--clean-first");
+    }
 
     if let Some(j) = jobs_override {
         cmd.arg("--parallel").arg(j.max(1).to_string());
@@ -242,6 +256,30 @@ pub fn build_project(
     target: Option<&str>,
     extra_args: &[String],
 ) -> Result<()> {
+    build_project_with_clean(
+        project_dir,
+        build_dir,
+        toolchain_file,
+        profile,
+        target,
+        extra_args,
+        false,
+    )
+}
+
+/// Build the user's project using CMake, optionally cleaning targets first.
+///
+/// Passing `clean_first = true` forces recompilation against updated dependency
+/// artifacts even when filesystem timestamps fall within the same second.
+pub fn build_project_with_clean(
+    project_dir: &Path,
+    build_dir: &Path,
+    toolchain_file: &Path,
+    profile: &str,
+    target: Option<&str>,
+    extra_args: &[String],
+    clean_first: bool,
+) -> Result<()> {
     cmake_configure(
         project_dir,
         build_dir,
@@ -256,7 +294,7 @@ pub fn build_project(
         "minsizerel" => "MinSizeRel",
         other => other,
     };
-    cmake_build(build_dir, target, Some(cmake_build_type))?;
+    cmake_build_inner(build_dir, target, Some(cmake_build_type), None, clean_first)?;
 
     // Export compile_commands.json to project root for clangd / LSP editors
     let compile_commands = build_dir.join("compile_commands.json");
