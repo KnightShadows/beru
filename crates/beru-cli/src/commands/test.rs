@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use tracing::{debug, info};
 
-use crate::commands::build::{BuildArgs, exec as build_exec};
+use crate::commands::build::{BuildArgs, exec_all_targets as build_all_exec};
 
 /// Arguments for `beru test`.
 #[derive(Debug, Args)]
@@ -26,8 +26,8 @@ pub struct TestArgs {
 pub fn exec(args: TestArgs) -> Result<()> {
     let project_dir = std::env::current_dir().context("failed to get current directory")?;
 
-    // First, build the project or workspace
-    build_exec(BuildArgs {
+    // First, build all targets (including test executables) in the project or workspace
+    build_all_exec(BuildArgs {
         profile: args.profile.clone(),
         target: None,
         package: args.package.clone(),

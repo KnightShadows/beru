@@ -336,7 +336,7 @@ pub fn compute_project_fingerprint(
     }
 
     let mut source_files = Vec::new();
-    for subdir in ["src", "include"] {
+    for subdir in ["src", "include", "tests"] {
         let dir = project_dir.join(subdir);
         if dir.is_dir() {
             collect_fingerprint_files(&dir, 0, 8, &mut source_files);
@@ -514,6 +514,29 @@ mod tests {
         assert_ne!(
             fp1, fp2,
             "fingerprint must change when file contents change even with identical length"
+        );
+    }
+
+    #[test]
+    fn test_fingerprint_includes_tests_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::create_dir_all(proj.join("tests")).unwrap();
+        let tc = proj.join("beru-toolchain.cmake");
+        std::fs::write(&tc, "# tc\n").unwrap();
+        std::fs::write(proj.join("src/main.cpp"), "int main() { return 0; }\n").unwrap();
+        let test_file = proj.join("tests/test_main.cpp");
+
+        std::fs::write(&test_file, "int main() { return 0; }\n").unwrap();
+        let fp1 = compute_project_fingerprint(&proj, &tc, "debug", None);
+
+        std::fs::write(&test_file, "int main() { return 1; }\n").unwrap();
+        let fp2 = compute_project_fingerprint(&proj, &tc, "debug", None);
+
+        assert_ne!(
+            fp1, fp2,
+            "fingerprint must change when files under tests/ change"
         );
     }
 }

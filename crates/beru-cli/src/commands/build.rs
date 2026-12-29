@@ -41,13 +41,26 @@ pub fn exec(args: BuildArgs) -> Result<()> {
     exec_in_dir(&project_dir, args)
 }
 
+/// Build all CMake targets (including test executables) for `beru test`.
+pub(crate) fn exec_all_targets(args: BuildArgs) -> Result<()> {
+    let project_dir = std::env::current_dir().context("failed to get current directory")?;
+    let cache = BeruCache::default_location()?;
+    cache.ensure_dirs()?;
+    exec_in_dir_with_cache(&project_dir, args, &cache, true)
+}
+
 pub fn exec_in_dir(project_dir: &Path, args: BuildArgs) -> Result<()> {
     let cache = BeruCache::default_location()?;
     cache.ensure_dirs()?;
-    exec_in_dir_with_cache(project_dir, args, &cache)
+    exec_in_dir_with_cache(project_dir, args, &cache, false)
 }
 
-fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache) -> Result<()> {
+fn exec_in_dir_with_cache(
+    project_dir: &Path,
+    args: BuildArgs,
+    cache: &BeruCache,
+    build_all_targets: bool,
+) -> Result<()> {
     let manifest = BeruManifest::from_dir(project_dir)
         .context("failed to parse Beru.toml (are you in a Beru project directory?)")?;
 
@@ -65,7 +78,7 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
                     found = true;
                     let mut member_args = args.clone();
                     member_args.package = None;
-                    exec_in_dir_with_cache(&member_dir, member_args, cache)?;
+                    exec_in_dir_with_cache(&member_dir, member_args, cache, build_all_targets)?;
                     break;
                 }
             }
@@ -86,7 +99,7 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
                 }
                 let mut member_args = args.clone();
                 member_args.package = None;
-                exec_in_dir_with_cache(&member_dir, member_args, cache)?;
+                exec_in_dir_with_cache(&member_dir, member_args, cache, build_all_targets)?;
             }
             return Ok(());
         }
@@ -157,6 +170,11 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         args.no_safety,
     )?;
 
+    let build_target = if build_all_targets {
+        None
+    } else {
+        Some(resolved_target_name.as_str())
+    };
     let build_dir = project_build_dir(project_dir, &manifest, &args.profile, args.sanitize);
     let fingerprint_path = build_dir.join(".beru-fingerprint");
     let deps_fingerprint_path = build_dir.join(".beru-deps-fingerprint");
@@ -164,7 +182,7 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         project_dir,
         &toolchain_path,
         &args.profile,
-        Some(resolved_target_name.as_str()),
+        build_target,
     );
     let mut deps_fingerprint = String::new();
     // Include cached dependency `.beru-meta.json` build keys so rebuilding a
@@ -213,7 +231,7 @@ fn exec_in_dir_with_cache(project_dir: &Path, args: BuildArgs, cache: &BeruCache
         &build_dir,
         &toolchain_path,
         &args.profile,
-        Some(resolved_target_name.as_str()),
+        build_target,
         &[],
         deps_changed,
     )?;
