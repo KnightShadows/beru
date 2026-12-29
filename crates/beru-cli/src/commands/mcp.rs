@@ -58,7 +58,11 @@ pub fn exec(_args: McpArgs) -> Result<()> {
             }
             "notifications/initialized" | "initialized" => {}
             "ping" => {
-                writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": {} }))?;
+                writeln!(
+                    out,
+                    "{}",
+                    json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                )?;
                 out.flush()?;
             }
             "tools/list" => {
@@ -230,10 +234,18 @@ fn handle_tool_call(id: Value, params: &Value) -> Value {
                 cli_args.push("--package".into());
                 cli_args.push(pkg.into());
             }
-            if args.get("sanitize").and_then(Value::as_bool).unwrap_or(false) {
+            if args
+                .get("sanitize")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 cli_args.push("--sanitize".into());
             }
-            if args.get("deny_unsafe").and_then(Value::as_bool).unwrap_or(false) {
+            if args
+                .get("deny_unsafe")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 cli_args.push("--deny-unsafe".into());
             }
             if let Some(t) = args.get("target").and_then(Value::as_str) {
@@ -267,25 +279,41 @@ fn handle_tool_call(id: Value, params: &Value) -> Value {
         "beru_metadata" => cli_args.push("metadata".into()),
         "beru_tree" => cli_args.push("tree".into()),
         "beru_search" => {
-            let Some(q) = args.get("query").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            let Some(q) = args
+                .get("query")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 return tool_error(id, "Missing required argument: query");
             };
             cli_args.push("search".into());
             cli_args.push(q.into());
         }
         "beru_add" => {
-            let Some(pkg) = args.get("package").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            let Some(pkg) = args
+                .get("package")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 return tool_error(id, "Missing required argument: package");
             };
             cli_args.push("add".into());
             cli_args.push(pkg.into());
-            if let Some(ver) = args.get("version").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(ver) = args
+                .get("version")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 cli_args.push("--version".into());
                 cli_args.push(ver.into());
             }
         }
         "beru_remove" => {
-            let Some(pkg) = args.get("package").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            let Some(pkg) = args
+                .get("package")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 return tool_error(id, "Missing required argument: package");
             };
             cli_args.push("remove".into());
