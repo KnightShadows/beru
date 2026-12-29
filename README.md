@@ -23,6 +23,10 @@
 
 <br/>
 
+<video src="https://github.com/KnightShadows/beru/raw/main/beru-director-cut.mp4" controls muted width="100%"></video>
+
+<sub><a href="beru-director-cut.mp4">Watch / download beru-director-cut.mp4</a></sub>
+
 </div>
 
 ---
