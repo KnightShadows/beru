@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "beru": {
+      "command": "beru",
+      "args": ["mcp"]
+    }
+  }
+}

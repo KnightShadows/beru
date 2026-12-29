@@ -12,6 +12,7 @@ pub mod fmt;
 pub mod index;
 pub mod init;
 pub mod install;
+pub mod mcp;
 pub mod metadata;
 pub mod new;
 pub mod outdated;
@@ -109,6 +110,9 @@ pub enum Command {
 
     /// Output machine-readable JSON metadata for the project or workspace
     Metadata(metadata::MetadataArgs),
+
+    /// Run Beru as a stdio MCP server for AI agents
+    Mcp(mcp::McpArgs),
 }
 
 /// Dispatch a command.
@@ -140,5 +144,6 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::Audit(args) => audit::exec(args),
         Command::Doctor(args) => doctor::exec(args),
         Command::Metadata(args) => metadata::exec(args),
+        Command::Mcp(args) => mcp::exec(args),
     }
 }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.12] - 2026-12-29
+
+### ✨ Features
+* **Built-in MCP Server (`beru mcp`)**: Added a stdio JSON-RPC 2.0 Model Context Protocol server exposing `beru_build`, `beru_test`, `beru_audit`, `beru_check`, `beru_doctor`, `beru_metadata`, `beru_search`, `beru_add`, `beru_remove`, and `beru_tree` with tracing logs routed to `stderr` so `stdout` stays strictly single-line JSON-RPC.
+* **AI Agent & Claude Configs**: Added `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.claude/settings.json`, `.agents/rules/beru.md`, and `skills/beru/SKILL.md`.
+
 ## [0.6.11] - 2026-12-29
 
 ### 🐛 Bug Fixes

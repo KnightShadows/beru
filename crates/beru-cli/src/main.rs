@@ -24,13 +24,24 @@ struct Cli {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("BERU_LOG")
-                .unwrap_or_else(|_| EnvFilter::new("info,pubgrub=warn")),
-        )
-        .with_target(false)
-        .init();
+    let is_mcp = std::env::args().nth(1).as_deref() == Some("mcp");
+    if is_mcp {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(
+                EnvFilter::try_from_env("BERU_LOG").unwrap_or_else(|_| EnvFilter::new("error")),
+            )
+            .with_target(false)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::try_from_env("BERU_LOG")
+                    .unwrap_or_else(|_| EnvFilter::new("info,pubgrub=warn")),
+            )
+            .with_target(false)
+            .init();
+    }
 
     let cli = Cli::parse();
 
