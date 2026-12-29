@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.11] - 2026-12-29
+
+### 🐛 Bug Fixes
+* **Rebuild All Targets on `beru test`**: Added internal `exec_all_targets()` in `beru-cli` and switched `beru test` to build with `target = None` so CMake test executables (e.g. `igris_tests`) are always built before running `ctest` instead of skipping them via `--target <package>`.
+* **Fingerprint `tests/` Directory**: Included `tests/` alongside `src/` and `include/` in `compute_project_fingerprint()` so editing test files invalidates the `(fresh)` build cache.
+
 ## [0.6.10] - 2026-12-28
 
 ### 🐛 Bug Fixes & Maintenance
